@@ -116,15 +116,22 @@ jobs:
       - name: Install native protocol libraries
         run: |
           apt-get update
-          apt-get install -y ca-certificates git cmake ninja-build g++ pkg-config openssl \
+          apt-get install -y ca-certificates git cmake ninja-build g++ pkg-config openssl gdb \
             libssl-dev libsodium-dev libssh-dev libnghttp2-dev libnghttp3-dev \
             libngtcp2-dev libngtcp2-crypto-gnutls-dev libgnutls28-dev
       - uses: actions/checkout@v4
       - name: Build native clients and servers
         run: |
-          cmake -S . -B wire -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          cmake -S . -B wire -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DULTRANTOR_BUILD_TESTS=ON -DULTRANTOR_SECURITY_MODE=ON \
             -DULTRANTOR_ENABLE_HTTP2=ON -DULTRANTOR_ENABLE_HTTP3=ON
           cmake --build wire -j2
       - name: Test TLS, HTTP/2 and HTTP/3 on loopback
         run: ctest --test-dir wire --output-on-failure
+      - name: Trace failing native tests
+        if: failure()
+        working-directory: wire/tests
+        run: |
+          for mode in tls untrusted; do
+            gdb -q -batch -ex run -ex bt --args ./ultrantor_wire 3 "$mode" || true
+          done

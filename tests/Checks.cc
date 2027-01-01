@@ -41,6 +41,24 @@ int main()
     catch (const std::invalid_argument &) { rejected = true; }
     CHECK(rejected);
 #endif
+#if ULTRANTOR_SECURITY_MODE
+    security::IpConnLimiter ips(1);
+    CHECK(ips.tryAcquire("127.0.0.1"));
+    CHECK(!ips.tryAcquire("127.0.0.1"));
+    CHECK(ips.current("127.0.0.1") == 1);
+    ips.release("127.0.0.1");
+    CHECK(ips.trackedIps() == 0 && ips.tryAcquire("127.0.0.1"));
+    security::TokenBucketLimiter rate(1, 2);
+    const auto now = rate.steadyNowNs();
+    CHECK(rate.allowAt(now, 2) && !rate.allowAt(now));
+    CHECK(rate.allowAt(now + 1000000000));
+    http::HttpRequestParser strict;
+    http::HttpRequestView invalid;
+    MsgBuffer missingHost;
+    missingHost.append("GET / HTTP/1.1\r\n\r\n");
+    std::size_t bytes = 0;
+    CHECK(strict.parse(missingHost, invalid, bytes) == http::ParseStatus::kError);
+#endif
     http::HttpRequestParser parser;
     http::HttpRequestView req;
     MsgBuffer buf;

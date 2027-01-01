@@ -192,7 +192,7 @@ void HttpClient::sendRequestViewInLoop(std::string_view method,
         }
     }
 
-    if (pending_.back().hasDeadline && deadlineTimerId_ == InvalidTimerId)
+    if (!pending_.empty() && pending_.back().hasDeadline && deadlineTimerId_ == InvalidTimerId)
     {
         scheduleDeadlineTimer();
     }
@@ -246,7 +246,7 @@ void HttpClient::sendRequestInLoop(HttpClientRequest req,
         }
     }
 
-    if (pending_.back().hasDeadline && deadlineTimerId_ == InvalidTimerId)
+    if (!pending_.empty() && pending_.back().hasDeadline && deadlineTimerId_ == InvalidTimerId)
     {
         scheduleDeadlineTimer();
     }
@@ -263,7 +263,7 @@ void HttpClient::connectInLoop()
         if (tlsPolicy_)
             tcpClient_->enableSSL(tlsPolicy_);
         else
-            tcpClient_->enableSSL(TLSPolicy::defaultClientPolicy());
+            tcpClient_->enableSSL(TLSPolicy::defaultClientPolicy(serverAddr_.toIp()));
     }
     std::weak_ptr<HttpClient> weakSelf = shared_from_this();
     tcpClient_->setConnectionCallback(
@@ -276,12 +276,14 @@ void HttpClient::connectInLoop()
             if (auto self = weakSelf.lock())
                 self->onMessage(conn, buf);
         });
-    tcpClient_->setSSLErrorCallback([weakSelf](SSLError) {
+    tcpClient_->setSSLErrorCallback([weakSelf](SSLError error) {
         if (auto self = weakSelf.lock())
         {
             self->connecting_ = false;
             self->conn_.reset();
-            self->failAllPending(ClientError::kConnectionFailed);
+            self->failAllPending(error == SSLError::kSSLInvalidCertificate
+                                     ? ClientError::kCertificateRejected
+                                     : ClientError::kConnectionFailed);
         }
     });
     tcpClient_->setConnectionErrorCallback([weakSelf]() {
@@ -518,12 +520,13 @@ void HttpClient::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
             continue;
         }
 
-        buf->retrieve(consumed);
         auto cb = std::move(pending_.front().cb);
         pending_.pop_front();
 
         if (cb)
             cb(ClientError::kOk, &resp_);
+        // The response views borrow the receive buffer until callback return.
+        buf->retrieve(consumed);
 
         if (!resp_.keepAlive)
         {

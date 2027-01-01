@@ -29,7 +29,8 @@ enum class ClientError : std::uint8_t
     kConnectionFailed,
     kDisconnected,
     kTimeout,
-    kParseError
+    kParseError,
+    kCertificateRejected
 };
 
 struct HttpClientRequest
