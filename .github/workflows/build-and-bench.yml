@@ -1,0 +1,55 @@
+name: Ultrantor Build Matrix
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: eco-nosec
+            perf: OFF
+            sec: OFF
+            minimal: ON
+          - name: eco-sec
+            perf: OFF
+            sec: ON
+            minimal: OFF
+          - name: beast-nosec
+            perf: ON
+            sec: OFF
+            minimal: OFF
+          - name: beast-sec
+            perf: ON
+            sec: ON
+            minimal: OFF
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (security mode only)
+        if: matrix.sec == 'ON'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev
+
+      - name: Configure (${{ matrix.name }})
+        run: |
+          cmake -S . -B build-${{ matrix.name }} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DULTRANTOR_PERFORMANCE_MODE=${{ matrix.perf }} \
+            -DULTRANTOR_SECURITY_MODE=${{ matrix.sec }} \
+            -DULTRANTOR_ENABLE_FAST_JSON=ON \
+            -DULTRANTOR_MINIMAL_RAM=${{ matrix.minimal }}
+
+      - name: Build (${{ matrix.name }})
+        run: cmake --build build-${{ matrix.name }} -j$(nproc)
+
+      - name: Report static library size (${{ matrix.name }})
+        run: ls -lh build-${{ matrix.name }}/libultrantor.a
