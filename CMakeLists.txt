@@ -105,8 +105,19 @@ if(ULTRANTOR_SECURITY_MODE)
     list(APPEND ULTRANTOR_SOURCES
         net/inner/tlsprovider/OpenSSLProvider.cc
         utils/crypto/openssl.cc
+        utils/crypto/md5.cc
+        utils/crypto/sha1.cc
         utils/crypto/sha256.cc
         utils/crypto/blake3.cc
+    )
+else()
+    # Lightweight bundled hash fallbacks (zero OpenSSL dependency) used by Utilities.cc
+    list(APPEND ULTRANTOR_SOURCES
+        utils/crypto/md5.cc
+        utils/crypto/sha1.cc
+        utils/crypto/sha256.cc
+        utils/crypto/sha3.cc
+        utils/crypto/blake2.cc
     )
 endif()
 
