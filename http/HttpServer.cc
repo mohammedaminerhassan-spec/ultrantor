@@ -356,8 +356,17 @@ void HttpResponseWriter::send(std::string_view body)
     std::size_t pos = static_cast<std::size_t>(res.ptr - dst);
     if (keepAlive_)
     {
-        std::memcpy(dst + pos, "\r\nConnection: keep-alive\r\n\r\n", 28);
-        pos += 28;
+        if (http10_)
+        {
+            std::memcpy(dst + pos, "\r\nConnection: keep-alive\r\n\r\n", 28);
+            pos += 28;
+        }
+        else
+        {
+            // RFC 9112: HTTP/1.1 defaults to keep-alive; omit redundant header.
+            std::memcpy(dst + pos, "\r\n\r\n", 4);
+            pos += 4;
+        }
     }
     else
     {

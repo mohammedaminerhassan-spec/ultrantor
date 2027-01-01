@@ -1725,10 +1725,11 @@ ssize_t TcpConnectionImpl::writeInLoop(const void *buffer, size_t length)
 ssize_t TcpConnectionImpl::writeInLoop(const char *buffer, size_t length)
 #endif
 {
-    if (tlsProviderPtr_)
+#if ULTRANTOR_SECURITY_MODE
+    if (ULTRANTOR_UNLIKELY(tlsProviderPtr_ != nullptr))
         return tlsProviderPtr_->sendData((const char *)buffer, length);
-    else
-        return writeRaw(buffer, length);
+#endif
+    return writeRaw(buffer, length);
 }
 
 void TcpConnectionImpl::setZeroCopyEnabled(bool enabled)
