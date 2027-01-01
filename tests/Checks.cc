@@ -1,5 +1,6 @@
 #include <ultrantor/ultrantor.h>
 #include <cmath>
+#include <thread>
 #include <limits>
 #include <stdexcept>
 
@@ -8,6 +9,14 @@
 int main()
 {
     using namespace ultrantor;
+    constexpr auto largest = SlabAllocator::kMaxPooledBlockSize;
+    void *block = nullptr;
+    std::thread producer([&] { block = SlabAllocator::allocate(largest); });
+    producer.join();
+    static_cast<char *>(block)[largest - 1] = 1;
+    SlabAllocator::deallocate(block, largest);
+    block = SlabAllocator::allocate(largest);
+    SlabAllocator::deallocate(block, largest);
 #if ULTRANTOR_ENABLE_FAST_JSON
     json::YyJsonMutDoc doc;
     auto *obj = doc.createObj();

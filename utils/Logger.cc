@@ -43,7 +43,8 @@ class T
   public:
     T(const char *str, unsigned len) : str_(str), len_(len)
     {
-        assert(strlen(str) == len_);
+        // Fixed-width timestamp fragments are not NUL terminated.
+        assert(str != nullptr || len_ == 0);
     }
 
     const char *str_;

@@ -31,35 +31,26 @@ class SlabAllocator final
         }
         const std::size_t classBytes =
             bytes < kMinBlockSize ? kMinBlockSize : classSizeOf(bytes);
+        if (retired_)
+            return ::operator new[](classBytes);
         Tls &t = tls();
         void *&head = t.freeLists[classIndexOf(classBytes)];
         if (head != nullptr)
         {
             void *const block = head;
             head = *static_cast<void **>(block);
+            t.cachedBytes -= classBytes;
             return block;
         }
-        const std::size_t remaining =
-            static_cast<std::size_t>(t.regionEnd - t.regionCursor);
-        if (remaining < classBytes)
-        {
-            char *const region = new char[kRegionBytes];
-            t.regionCursor = region;
-            t.regionEnd = region + kRegionBytes;
-        }
-        void *const block = t.regionCursor;
-        t.regionCursor += classBytes;
-        return block;
+        return ::operator new[](classBytes);
     }
 
     // CONTRACT: `bytes` MUST be the exact size originally passed to
     // allocate() for this block, and the block must never be freed with
     // operator delete. The size class is recomputed from `bytes` (it is
     // not stored in the block); a mismatch would push the block onto the
-    // wrong free list and later hand out an undersized block. Regions are
-    // per-thread 64 KiB chunks that are never returned to the OS, so a
-    // block freed from a different thread than it was allocated on is
-    // safely recycled through the freeing thread's free lists.
+    // wrong free list and later hand out an undersized block. Each block is individually owned so it can
+    // outlive its allocating thread and be released on another thread.
     static void deallocate(void *ptr, std::size_t bytes) noexcept
     {
         if (ptr == nullptr)
@@ -73,7 +64,13 @@ class SlabAllocator final
         }
         const std::size_t classBytes =
             bytes < kMinBlockSize ? kMinBlockSize : classSizeOf(bytes);
+        if (retired_ || tls().cachedBytes > kRegionBytes - classBytes)
+        {
+            ::operator delete[](ptr);
+            return;
+        }
         Tls &t = tls();
+        t.cachedBytes += classBytes;
         void *&head = t.freeLists[classIndexOf(classBytes)];
         *static_cast<void **>(ptr) = head;
         head = ptr;
@@ -82,13 +79,33 @@ class SlabAllocator final
   private:
     SlabAllocator() = delete;
 
-    static constexpr std::size_t kNumClasses = 13;
+    static_assert((kMaxPooledBlockSize & (kMaxPooledBlockSize - 1)) == 0);
+    static constexpr std::size_t kNumClasses = [] {
+        std::size_t count = 1;
+        for (auto n = kMaxPooledBlockSize; n > kMinBlockSize; n >>= 1)
+            ++count;
+        return count;
+    }();
+    // Other thread-local destructors may still release buffers after Tls.
+    inline static thread_local bool retired_ = false;
 
     struct Tls
     {
         void *freeLists[kNumClasses] = {nullptr};
-        char *regionCursor = nullptr;
-        char *regionEnd = nullptr;
+        std::size_t cachedBytes = 0;
+        ~Tls()
+        {
+            retired_ = true;
+            for (auto &head : freeLists)
+            {
+                while (head)
+                {
+                    void *block = head;
+                    head = *static_cast<void **>(block);
+                    ::operator delete[](block);
+                }
+            }
+        }
     };
 
     static Tls &tls() noexcept

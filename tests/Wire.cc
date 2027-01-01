@@ -13,6 +13,7 @@ int main(int argc, char **argv)
     const bool untrusted = mode == "untrusted";
     const bool mismatch = mode == "mismatch";
     const bool oversized = mode == "limit";
+    const bool batch = mode == "batch";
     const bool rate = mode == "rate";
     http::HttpParserLimits limits;
     if (oversized)
@@ -23,6 +24,8 @@ int main(int argc, char **argv)
     EventLoop loop;
     bool passed = false;
     int delivered = 0;
+    unsigned responses = 0;
+    bool batchFailed = false;
     int completed = 0;
     http::HttpClientRequest request;
     request.host = mismatch ? "wrong.example" : "localhost";
@@ -33,6 +36,16 @@ int main(int argc, char **argv)
     auto echo = [&](const http::HttpRequestView &r,
                     std::shared_ptr<http::HttpResponseWriter> w) {
         ++delivered;
+        if (batch && r.path == "/echo")
+        {
+            if (r.methodStr == "GET" && r.body.empty())
+                w->sendJson(R"({"get":true})");
+            else if (r.methodStr == "POST")
+                w->sendJson(r.body);
+            else
+                w->sendEmpty(400);
+            return;
+        }
         if (r.path == request.path && r.methodStr == "POST" && r.body == request.body)
             w->sendJson(r.body);
         else
@@ -79,6 +92,37 @@ int main(int argc, char **argv)
         }
         loop.quit();
     };
+    // Queue distinct messages before any response. A callback receiving
+    // another stream's bytes, or firing twice, must fail the whole batch.
+    auto submit = [&](auto &client) {
+        if (!batch)
+        {
+            client.sendRequest(request, finish);
+            if (rate)
+                client.sendRequest(request, finish);
+            return;
+        }
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            auto msg = request;
+            msg.method = i ? "POST" : "GET";
+            msg.body = i ? "{\"data\":\"" + std::string(i * 2048, 'a' + i) + "\"}" : "";
+            std::string expected = i ? msg.body : R"({"get":true})";
+            client.sendRequest(std::move(msg), [&, i, expected](auto err, const auto *r) {
+                const unsigned bit = 1u << i;
+                ++completed;
+                if ((responses & bit) || err != decltype(err)::kOk || !r ||
+                    r->statusCode != 200 || r->body != expected)
+                    batchFailed = true;
+                responses |= bit;
+                if (batchFailed || completed >= 5)
+                {
+                    passed = !batchFailed && responses == 31 && delivered == 5;
+                    loop.quit();
+                }
+            });
+        }
+    };
     loop.runAfter(9.0, [&] { loop.quit(); });
     if (std::string_view(argv[1]) == "1")
     {
@@ -99,11 +143,8 @@ int main(int argc, char **argv)
         auto client = http::HttpClient::newHttpClient(&loop, addr, tls, policy);
         server.setParserLimits(limits);
         server.start();
-        loop.runAfter(0.05, [&] {
-            client->sendRequest(request, finish);
-            if (rate)
-                client->sendRequest(request, finish);
-        });
+        client->setPipeliningEnabled(batch);
+        loop.runAfter(0.05, [&] { submit(*client); });
         loop.loop();
         return passed ? 0 : 1;
     }
@@ -144,7 +185,7 @@ int main(int argc, char **argv)
 #endif
             session = http2::Http2ClientSession::create(c);
             if (session)
-                session->sendRequest(request, finish);
+                submit(*session);
             else
                 loop.quit();
         });
@@ -170,7 +211,7 @@ int main(int argc, char **argv)
         server.start();
         auto client = http3::Http3Client::create(&loop, addr);
         client->setTlsCredentials("", "", untrusted ? "unrelated.pem" : "localhost.pem");
-        loop.runAfter(0.05, [&] { client->sendRequest(request, finish); });
+        loop.runAfter(0.05, [&] { submit(*client); });
         loop.loop();
         server.stop();
         return passed ? 0 : 1;
