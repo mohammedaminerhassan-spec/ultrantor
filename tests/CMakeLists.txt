@@ -42,3 +42,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME fast_http_post COMMAND ultrantor_fast_wire)
     set_tests_properties(fast_http_post PROPERTIES TIMEOUT 15)
 endif()
+
+option(ULTRANTOR_TEST_SSH_LOOPBACK "Test SSH with a temporary agent and Paramiko" OFF)
+if(ULTRANTOR_TEST_SSH_LOOPBACK AND ULTRANTOR_SECURITY_MODE AND ULTRANTOR_ENABLE_SSH)
+    add_executable(ultrantor_ssh_wire SshWire.cc)
+    target_link_libraries(ultrantor_ssh_wire PRIVATE ultrantor::ultrantor)
+    add_test(NAME ssh_known_hosts COMMAND ssh-agent python3
+        ${CMAKE_CURRENT_SOURCE_DIR}/ssh_fixture.py $<TARGET_FILE:ultrantor_ssh_wire>)
+    set_tests_properties(ssh_known_hosts PROPERTIES TIMEOUT 25)
+endif()

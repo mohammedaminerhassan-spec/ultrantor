@@ -77,10 +77,14 @@ stringify() for an owned result. Release the raw write() result with std::free.
 
 ## Verification scope
 
-Checks cover JSON, password verification, SSH argument validation,
-fragmented and chunked POSTs, body limits, HTTP/2 and HTTP/3 exchanges,
-and HTTP/3 rejection of an unrelated trust anchor. No live SSH server, third-party interoperability matrix or security audit is included. The wire tests generate temporary certificate fixtures in the
-CI build directory.
+CI runs release and sanitizer profiles. Tests exchange GET and POST data
+over HTTP/1.1, HTTP/2 and HTTP/3, check body limits and reject untrusted
+certificates and hostname mismatches. Plain HTTP/1.1 and h2c run separately.
+The rate-limit test expects 429 on HTTP/1.1. IP tracking and Argon2id
+have separate unit checks. The SSH test uses a temporary agent and a
+loopback Paramiko endpoint with disposable keys. It checks that changing
+the host key stops authentication. These tests do not establish general
+production security or interoperability with all peers.
 
 ## Chttp-web benchmark
 

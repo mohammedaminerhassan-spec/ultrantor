@@ -520,7 +520,9 @@ struct Http2StreamState
 // ---------------------------------------------------------------------------
 struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
 {
-    TcpConnectionPtr conn;
+    // The connection context owns this session. Lock the transport only
+    // while using it, including when the loop exits before onDisconnect.
+    std::weak_ptr<TcpConnection> transport;
     RequestHandler handler;
     http::HttpParserLimits limits;
 
@@ -583,6 +585,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
 
     void armBlockedRetry()
     {
+        auto conn = transport.lock();
         if (blockedRetryArmed || closed || !conn)
         {
             return;
@@ -610,7 +613,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         {
             teardownPending = false;
             doTeardown();
-            conn.reset();
+            transport.reset();
             return;
         }
         if (closed || session == nullptr || recvDepth > 0)
@@ -650,7 +653,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         {
             teardownPending = false;
             doTeardown();
-            conn.reset();
+            transport.reset();
             return;
         }
         if (blockedOnSend)
@@ -661,7 +664,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         if (shutdownAfterFlush && !nghttp2_session_want_write(session))
         {
             shutdownAfterFlush = false;
-            if (conn && conn->connected())
+            if (auto conn = transport.lock(); conn && conn->connected())
             {
                 conn->shutdown();
             }
@@ -724,7 +727,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
     void installCompletionHook(const std::shared_ptr<Http2StreamState> &state)
     {
         std::weak_ptr<Impl> weakSelf = weak_from_this();
-        std::weak_ptr<TcpConnection> weakConn = conn;
+        std::weak_ptr<TcpConnection> weakConn = transport;
         const std::int32_t streamId = state->streamId;
         // The writer references *responseBuf; keep the buffer alive as long
         // as the writer even if the stream is reset before the handler
@@ -852,7 +855,8 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
 
         if (handler)
         {
-            handler(req, writer, conn);
+            if (auto conn = transport.lock())
+                handler(req, writer, conn);
         }
         else
         {
@@ -1283,16 +1287,17 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         (void)session;
         (void)flags;
         auto *impl = static_cast<Impl *>(userData);
-        if (impl->closed || !impl->conn || !impl->conn->connected())
+        auto conn = impl->transport.lock();
+        if (impl->closed || !conn || !conn->connected())
         {
             return NGHTTP2_ERR_WOULDBLOCK;
         }
-        if (impl->conn->sendPendingBytes() > kQueuedBlockThreshold)
+        if (conn->sendPendingBytes() > kQueuedBlockThreshold)
         {
             impl->blockedOnSend = true;
             return NGHTTP2_ERR_WOULDBLOCK;
         }
-        impl->conn->send(static_cast<const void *>(data), length);
+        conn->send(static_cast<const void *>(data), length);
         impl->sendProgress += length;
         return static_cast<ssize_t>(length);
     }
@@ -1643,7 +1648,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         streams.clear();
         if (blockedRetryArmed)
         {
-            if (conn)
+            if (auto conn = transport.lock())
             {
                 conn->getLoop()->invalidateTimer(blockedTimerId);
             }
@@ -1670,6 +1675,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
             writePending = true;
             return;
         }
+        auto conn = transport.lock();
         if (session != nullptr && conn && conn->connected() &&
             !peerGoawayReceived)
         {
@@ -1685,10 +1691,7 @@ struct Http2ServerSession::Impl : public std::enable_shared_from_this<Impl>
         }
         closed = true;
         doTeardown();
-        // Break the connection <-> session reference cycle: bindings usually
-        // keep the session in the connection context, so the session must
-        // not keep the connection alive after teardown.
-        conn.reset();
+        transport.reset();
     }
 };
 
@@ -1708,7 +1711,7 @@ std::shared_ptr<Http2ServerSession> Http2ServerSession::create(
     auto sessionObj =
         std::shared_ptr<Http2ServerSession>(new Http2ServerSession());
     auto impl = std::make_shared<Impl>();
-    impl->conn = conn;
+    impl->transport = conn;
     impl->handler = std::move(handler);
     impl->limits = limits;
 
@@ -1816,9 +1819,9 @@ void Http2ServerSession::onMessage(MsgBuffer *buf)
             impl->closed = true;
             impl->doTeardown();
             buf->retrieveAll();
-            if (impl->conn && impl->conn->connected())
+            if (auto conn = impl->transport.lock(); conn && conn->connected())
             {
-                impl->conn->shutdown();
+                conn->shutdown();
             }
             return;
         }
@@ -1845,9 +1848,9 @@ void Http2ServerSession::onMessage(MsgBuffer *buf)
         !nghttp2_session_want_write(impl->session))
     {
         // Both directions are done (GOAWAY exchanged, all streams closed).
-        if (impl->conn && impl->conn->connected())
+        if (auto conn = impl->transport.lock(); conn && conn->connected())
         {
-            impl->conn->shutdown();
+            conn->shutdown();
         }
     }
 }

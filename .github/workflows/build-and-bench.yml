@@ -120,7 +120,7 @@ jobs:
       - name: Install native protocol libraries
         run: |
           apt-get update
-          apt-get install -y ca-certificates git cmake ninja-build g++ pkg-config openssl gdb \
+          apt-get install -y ca-certificates git cmake ninja-build g++ pkg-config openssl python3-paramiko openssh-client \
             libssl-dev libsodium-dev libssh-dev libnghttp2-dev libnghttp3-dev \
             libngtcp2-dev libngtcp2-crypto-gnutls-dev libgnutls28-dev
       - uses: actions/checkout@v4
@@ -136,17 +136,10 @@ jobs:
           fi
           cmake -S . -B wire -G Ninja -DCMAKE_BUILD_TYPE="$profile" \
             -DULTRANTOR_BUILD_TESTS=ON -DULTRANTOR_SECURITY_MODE=ON \
-            -DULTRANTOR_ENABLE_HTTP2=ON -DULTRANTOR_ENABLE_HTTP3=ON
+            -DULTRANTOR_TEST_SSH_LOOPBACK=ON -DULTRANTOR_ENABLE_HTTP2=ON -DULTRANTOR_ENABLE_HTTP3=ON
           cmake --build wire -j2
-      - name: Test TLS, HTTP/2 and HTTP/3 on loopback
+      - name: Test HTTP/1.1, HTTP/2, HTTP/3, TLS and SSH on loopback
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir wire --output-on-failure
-      - name: Trace failing native tests
-        if: failure() && matrix.profile == 'release'
-        working-directory: wire/tests
-        run: |
-          for mode in tls untrusted; do
-            gdb -q -batch -ex run -ex bt --args ./ultrantor_wire 3 "$mode" || true
-          done
