@@ -66,7 +66,7 @@ inline constexpr std::size_t kSlabRegionBytes = 256 * 1024;
 inline constexpr std::size_t kSlabMaxPooledBlockSize = 128 * 1024;
 inline constexpr int kEpollInitEventListSize = 512;
 inline constexpr std::size_t kEpollMaxEventListSize = 16384;
-inline constexpr int kEpollSpinIters = 64;
+inline constexpr int kEpollSpinIters = 16;
 inline constexpr std::size_t kMsgBufferDefaultLen = 4096;
 inline constexpr std::size_t kMsgBufferShrinkMinBytes = 256 * 1024;
 inline constexpr std::size_t kWriteHighWaterMarkBytes = 1024 * 1024;
@@ -78,17 +78,17 @@ inline constexpr std::size_t kIoUringBufRingBufferSize = 16 * 1024;
 #else
 // ---- ECO / LOW-RAM MODE (minimal RSS like Chttp-web, fast & stable RPS) -----
 inline constexpr bool kPerformanceMode = false;
-inline constexpr std::size_t kSlabRegionBytes = 16 * 1024;
-inline constexpr std::size_t kSlabMaxPooledBlockSize = 32 * 1024;
+inline constexpr std::size_t kSlabRegionBytes = 8 * 1024;
+inline constexpr std::size_t kSlabMaxPooledBlockSize = 16 * 1024;
 inline constexpr int kEpollInitEventListSize = 64;
 inline constexpr std::size_t kEpollMaxEventListSize = 1024;
-inline constexpr int kEpollSpinIters = 8;
-inline constexpr std::size_t kMsgBufferDefaultLen = 1024;
-inline constexpr std::size_t kMsgBufferShrinkMinBytes = 8 * 1024;
-inline constexpr std::size_t kWriteHighWaterMarkBytes = 64 * 1024;
-inline constexpr std::size_t kOutBufShrinkBytes = 4 * 1024;
-inline constexpr std::size_t kMaxPooledConnContexts = 64;
-inline constexpr std::size_t kNodeQueueRetainSlots = 16;
+inline constexpr int kEpollSpinIters = 0;
+inline constexpr std::size_t kMsgBufferDefaultLen = 512;
+inline constexpr std::size_t kMsgBufferShrinkMinBytes = 4 * 1024;
+inline constexpr std::size_t kWriteHighWaterMarkBytes = 32 * 1024;
+inline constexpr std::size_t kOutBufShrinkBytes = 2 * 1024;
+inline constexpr std::size_t kMaxPooledConnContexts = 32;
+inline constexpr std::size_t kNodeQueueRetainSlots = 8;
 inline constexpr std::size_t kIoUringBufRingEntries = 32;
 inline constexpr std::size_t kIoUringBufRingBufferSize = 4 * 1024;
 #endif
