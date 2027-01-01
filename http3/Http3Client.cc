@@ -469,7 +469,7 @@ ssize_t trySendDatagram(int fd,
 
 // ---------------------------------------------------------------------------
 // One queued/submitted request. Lives in Impl::pending_ (queued) and then
-// in its StreamState (in flight); the timeout timer callback references it
+// in its ClientStreamState (in flight); the timeout timer callback references it
 // weakly, completion moves the callback out exactly once.
 // ---------------------------------------------------------------------------
 struct PendingRequest
@@ -491,7 +491,7 @@ struct PendingRequest
 // growing it never invalidates earlier name/value strings that the
 // HttpResponseView aliases.
 // ---------------------------------------------------------------------------
-struct StreamState
+struct ClientStreamState
 {
     std::int64_t streamId{0};
     std::shared_ptr<PendingRequest> request;
@@ -520,7 +520,7 @@ struct StreamState
 // ---------------------------------------------------------------------------
 // The single QUIC connection: ngtcp2 + nghttp3 state, all loop-affine.
 // ---------------------------------------------------------------------------
-struct QuicConnection : public std::enable_shared_from_this<QuicConnection>
+struct ClientQuicConnection : public std::enable_shared_from_this<ClientQuicConnection>
 {
     struct PendingDatagram
     {
@@ -573,13 +573,13 @@ struct QuicConnection : public std::enable_shared_from_this<QuicConnection>
     bool idleArmed{false};
     std::uint64_t idleGeneration{0};
 
-    std::unordered_map<std::int64_t, std::shared_ptr<StreamState>> streams;
+    std::unordered_map<std::int64_t, std::shared_ptr<ClientStreamState>> streams;
 };
 
 namespace
 {
 
-std::shared_ptr<StreamState> findStream(QuicConnection *conn,
+std::shared_ptr<ClientStreamState> findStream(ClientQuicConnection *conn,
                                         std::int64_t streamId)
 {
     if (!conn)
@@ -592,13 +592,13 @@ std::shared_ptr<StreamState> findStream(QuicConnection *conn,
 
 // GnuTLS peer verification hook (signature fixed by GnuTLS). The session
 // pointer is the connection's ngtcp2_crypto_conn_ref, whose user_data is
-// the QuicConnection. Verification is unconditional: the trust anchor is
+// the ClientQuicConnection. Verification is unconditional: the trust anchor is
 // configured on the credentials (CA file or system store).
 int verifyClientCert(gnutls_session_t session)
 {
     void *ptr = gnutls_session_get_ptr(session);
     auto *ref = static_cast<ngtcp2_crypto_conn_ref *>(ptr);
-    auto *qc = ref ? static_cast<QuicConnection *>(ref->user_data) : nullptr;
+    auto *qc = ref ? static_cast<ClientQuicConnection *>(ref->user_data) : nullptr;
     if (qc == nullptr)
     {
         return GNUTLS_E_CERTIFICATE_ERROR;
@@ -641,7 +641,7 @@ struct Http3Client::Impl : public std::enable_shared_from_this<Impl>
     std::string caFile_;
 
     // Runtime state (loop thread only).
-    std::shared_ptr<QuicConnection> conn_;
+    std::shared_ptr<ClientQuicConnection> conn_;
     std::deque<std::shared_ptr<PendingRequest>> pending_;
     bool connecting_{false};
     bool drainingPending_{false};
@@ -654,52 +654,52 @@ struct Http3Client::Impl : public std::enable_shared_from_this<Impl>
     void shutdownInLoop();
     void teardownNow(ClientError err);
     bool startConnection();
-    void destroyConnection(const std::shared_ptr<QuicConnection> &conn,
+    void destroyConnection(const std::shared_ptr<ClientQuicConnection> &conn,
                            ClientError err,
                            bool notify);
-    void dropCallbacksQuietly(QuicConnection &conn);
+    void dropCallbacksQuietly(ClientQuicConnection &conn);
     void drainPending();
     bool submitRequestOnConn(
-        QuicConnection &conn,
+        ClientQuicConnection &conn,
         const std::shared_ptr<PendingRequest> &state);
     void completeRequest(const std::shared_ptr<PendingRequest> &state,
                          ClientError err,
-                         StreamState *okStream);
-    void failStreamParseError(QuicConnection *qc,
-                              const std::shared_ptr<StreamState> &state);
-    void finishResponse(QuicConnection *qc,
-                        const std::shared_ptr<StreamState> &state);
-    void closeStream(QuicConnection *qc, std::int64_t streamId);
+                         ClientStreamState *okStream);
+    void failStreamParseError(ClientQuicConnection *qc,
+                              const std::shared_ptr<ClientStreamState> &state);
+    void finishResponse(ClientQuicConnection *qc,
+                        const std::shared_ptr<ClientStreamState> &state);
+    void closeStream(ClientQuicConnection *qc, std::int64_t streamId);
     bool removeFromPending(const std::shared_ptr<PendingRequest> &state);
     void failQueued(ClientError err);
-    void failAllRequests(QuicConnection &conn, ClientError err);
-    std::size_t activeStreamCount(const QuicConnection &conn) const;
+    void failAllRequests(ClientQuicConnection &conn, ClientError err);
+    std::size_t activeStreamCount(const ClientQuicConnection &conn) const;
     void armRequestTimeout(const std::shared_ptr<PendingRequest> &state);
     void disarmRequestTimeout(PendingRequest &state);
     void onRequestTimeout(const std::shared_ptr<PendingRequest> &state,
                           std::uint64_t generation);
-    void maybeArmIdleTimer(const std::shared_ptr<QuicConnection> &conn);
-    void armIdleTimer(const std::shared_ptr<QuicConnection> &conn);
-    void disarmIdleTimer(QuicConnection &conn);
+    void maybeArmIdleTimer(const std::shared_ptr<ClientQuicConnection> &conn);
+    void armIdleTimer(const std::shared_ptr<ClientQuicConnection> &conn);
+    void disarmIdleTimer(ClientQuicConnection &conn);
 
-    void onUdpReadable(const std::shared_ptr<QuicConnection> &conn);
-    void onUdpWritable(const std::shared_ptr<QuicConnection> &conn);
-    void handleDatagram(const std::shared_ptr<QuicConnection> &conn,
+    void onUdpReadable(const std::shared_ptr<ClientQuicConnection> &conn);
+    void onUdpWritable(const std::shared_ptr<ClientQuicConnection> &conn);
+    void handleDatagram(const std::shared_ptr<ClientQuicConnection> &conn,
                         const unsigned char *data,
                         std::size_t datalen,
                         std::uint32_t ecn);
-    bool pumpConnection(QuicConnection &conn);
-    void requestFlush(QuicConnection &conn);
-    void sendPendingDatagrams(QuicConnection &conn);
-    int sendOrQueueDatagram(QuicConnection &conn,
+    bool pumpConnection(ClientQuicConnection &conn);
+    void requestFlush(ClientQuicConnection &conn);
+    void sendPendingDatagrams(ClientQuicConnection &conn);
+    int sendOrQueueDatagram(ClientQuicConnection &conn,
                             const unsigned char *data,
                             std::size_t datalen,
                             std::uint32_t ecn);
-    void scheduleExpiry(QuicConnection &conn);
-    void onExpiry(const std::shared_ptr<QuicConnection> &conn,
+    void scheduleExpiry(ClientQuicConnection &conn);
+    void onExpiry(const std::shared_ptr<ClientQuicConnection> &conn,
                   std::uint64_t generation);
-    bool writeConnectionClose(QuicConnection &conn, int libErr);
-    int recvHeaderImpl(QuicConnection *qc,
+    bool writeConnectionClose(ClientQuicConnection &conn, int libErr);
+    int recvHeaderImpl(ClientQuicConnection *qc,
                        std::int64_t streamId,
                        nghttp3_rcbuf *name,
                        nghttp3_rcbuf *value,
@@ -1076,10 +1076,10 @@ void Http3Client::Impl::failQueued(ClientError err)
     }
 }
 
-void Http3Client::Impl::failAllRequests(QuicConnection &conn, ClientError err)
+void Http3Client::Impl::failAllRequests(ClientQuicConnection &conn, ClientError err)
 {
     failQueued(err);
-    std::vector<std::shared_ptr<StreamState>> states;
+    std::vector<std::shared_ptr<ClientStreamState>> states;
     states.reserve(conn.streams.size());
     for (auto &kv : conn.streams)
     {
@@ -1097,7 +1097,7 @@ void Http3Client::Impl::failAllRequests(QuicConnection &conn, ClientError err)
     }
 }
 
-void Http3Client::Impl::dropCallbacksQuietly(QuicConnection &conn)
+void Http3Client::Impl::dropCallbacksQuietly(ClientQuicConnection &conn)
 {
     for (auto &kv : conn.streams)
     {
@@ -1121,7 +1121,7 @@ void Http3Client::Impl::dropCallbacksQuietly(QuicConnection &conn)
 }
 
 void Http3Client::Impl::destroyConnection(
-    const std::shared_ptr<QuicConnection> &conn,
+    const std::shared_ptr<ClientQuicConnection> &conn,
     ClientError err,
     bool notify)
 {
@@ -1323,7 +1323,7 @@ bool Http3Client::Impl::startConnection()
         }
     }
 
-    auto conn = std::make_shared<QuicConnection>();
+    auto conn = std::make_shared<ClientQuicConnection>();
     conn->owner = this;
     conn->loop = loop_;
     conn->fd = fd;
@@ -1390,7 +1390,7 @@ bool Http3Client::Impl::startConnection()
 
     conn->channel = std::make_unique<Channel>(loop_, fd);
     conn->channel->tie(conn);
-    std::weak_ptr<QuicConnection> weakConn = conn;
+    std::weak_ptr<ClientQuicConnection> weakConn = conn;
     std::weak_ptr<Impl> weakImpl = weak_from_this();
     conn->channel->setReadCallback([weakConn, weakImpl]() {
         if (auto impl = weakImpl.lock())
@@ -1692,7 +1692,7 @@ bool Http3Client::Impl::startConnection()
 // ---------------------------------------------------------------------------
 
 std::size_t Http3Client::Impl::activeStreamCount(
-    const QuicConnection &conn) const
+    const ClientQuicConnection &conn) const
 {
     std::size_t count = 0;
     for (const auto &kv : conn.streams)
@@ -1780,7 +1780,7 @@ void Http3Client::Impl::onRequestTimeout(
 void Http3Client::Impl::completeRequest(
     const std::shared_ptr<PendingRequest> &state,
     ClientError err,
-    StreamState *okStream)
+    ClientStreamState *okStream)
 {
     if (!state || state->done)
     {
@@ -1821,7 +1821,7 @@ void Http3Client::Impl::completeRequest(
     }
 }
 
-void Http3Client::Impl::closeStream(QuicConnection *qc, std::int64_t streamId)
+void Http3Client::Impl::closeStream(ClientQuicConnection *qc, std::int64_t streamId)
 {
     if (!qc || qc->destroyed || qc->http3Conn == nullptr)
     {
@@ -1837,7 +1837,7 @@ void Http3Client::Impl::closeStream(QuicConnection *qc, std::int64_t streamId)
 }
 
 bool Http3Client::Impl::submitRequestOnConn(
-    QuicConnection &conn,
+    ClientQuicConnection &conn,
     const std::shared_ptr<PendingRequest> &state)
 {
     if (!state || state->done || conn.destroyed || conn.quicConn == nullptr ||
@@ -1957,7 +1957,7 @@ bool Http3Client::Impl::submitRequestOnConn(
         return false;
     }
 
-    auto stream = std::make_shared<StreamState>();
+    auto stream = std::make_shared<ClientStreamState>();
     stream->streamId = streamId;
     stream->request = state;
     stream->response.reset();
@@ -1965,16 +1965,7 @@ bool Http3Client::Impl::submitRequestOnConn(
     state->streamId = streamId;
 
     conn.streams.emplace(streamId, stream);
-    rc = nghttp3_conn_set_stream_user_data(conn.http3Conn, streamId,
-                                           stream.get());
-    if (rc != 0)
-    {
-        conn.streams.erase(streamId);
-        state->streamId = -1;
-        completeRequest(state, ClientError::kConnectionFailed, nullptr);
-        return false;
-    }
-
+    // submit_request creates the HTTP stream and sets its user data.
     nghttp3_data_reader dr{};
     const nghttp3_data_reader *drPtr = nullptr;
     if (!req.body.empty())
@@ -2002,7 +1993,7 @@ bool Http3Client::Impl::submitRequestOnConn(
 // the pool: a single connection is closed and recreated on demand)
 // ---------------------------------------------------------------------------
 
-void Http3Client::Impl::disarmIdleTimer(QuicConnection &conn)
+void Http3Client::Impl::disarmIdleTimer(ClientQuicConnection &conn)
 {
     ++conn.idleGeneration;
     if (conn.idleArmed)
@@ -2017,7 +2008,7 @@ void Http3Client::Impl::disarmIdleTimer(QuicConnection &conn)
 }
 
 void Http3Client::Impl::maybeArmIdleTimer(
-    const std::shared_ptr<QuicConnection> &conn)
+    const std::shared_ptr<ClientQuicConnection> &conn)
 {
     if (!conn || conn->destroyed || shutdownRequested_)
     {
@@ -2040,7 +2031,7 @@ void Http3Client::Impl::maybeArmIdleTimer(
 }
 
 void Http3Client::Impl::armIdleTimer(
-    const std::shared_ptr<QuicConnection> &conn)
+    const std::shared_ptr<ClientQuicConnection> &conn)
 {
     if (!conn || !conn->loop || conn->destroyed)
     {
@@ -2049,7 +2040,7 @@ void Http3Client::Impl::armIdleTimer(
     disarmIdleTimer(*conn);
     const std::uint64_t generation = ++conn->idleGeneration;
     std::weak_ptr<Impl> weakImpl = weak_from_this();
-    std::weak_ptr<QuicConnection> weakConn = conn;
+    std::weak_ptr<ClientQuicConnection> weakConn = conn;
     conn->idleTimer = conn->loop->runAfter(
         kIdleTimeoutSec, [weakImpl, weakConn, generation]() {
             if (auto impl = weakImpl.lock())
@@ -2079,7 +2070,7 @@ void Http3Client::Impl::armIdleTimer(
 // UDP I/O and the ngtcp2 write pump (mirrors Http3Server.cc)
 // ---------------------------------------------------------------------------
 
-int Http3Client::Impl::sendOrQueueDatagram(QuicConnection &conn,
+int Http3Client::Impl::sendOrQueueDatagram(ClientQuicConnection &conn,
                                             const unsigned char *data,
                                             std::size_t datalen,
                                             std::uint32_t ecn)
@@ -2103,7 +2094,7 @@ int Http3Client::Impl::sendOrQueueDatagram(QuicConnection &conn,
         {
             return -1;
         }
-        conn.pendingOut.push_back(QuicConnection::PendingDatagram{
+        conn.pendingOut.push_back(ClientQuicConnection::PendingDatagram{
             std::string(reinterpret_cast<const char *>(data), datalen),
             ecn & NGTCP2_ECN_MASK});
         conn.pendingBytes += datalen;
@@ -2130,7 +2121,7 @@ int Http3Client::Impl::sendOrQueueDatagram(QuicConnection &conn,
 #endif
 }
 
-void Http3Client::Impl::sendPendingDatagrams(QuicConnection &conn)
+void Http3Client::Impl::sendPendingDatagrams(ClientQuicConnection &conn)
 {
 #if defined(__linux__)
     while (!conn.pendingOut.empty())
@@ -2173,7 +2164,7 @@ void Http3Client::Impl::sendPendingDatagrams(QuicConnection &conn)
 #endif
 }
 
-bool Http3Client::Impl::pumpConnection(QuicConnection &conn)
+bool Http3Client::Impl::pumpConnection(ClientQuicConnection &conn)
 {
     if (conn.destroyed || conn.quicConn == nullptr)
     {
@@ -2340,7 +2331,7 @@ bool Http3Client::Impl::pumpConnection(QuicConnection &conn)
     return progress;
 }
 
-void Http3Client::Impl::requestFlush(QuicConnection &conn)
+void Http3Client::Impl::requestFlush(ClientQuicConnection &conn)
 {
     if (conn.destroyed || conn.quicConn == nullptr)
     {
@@ -2381,7 +2372,7 @@ void Http3Client::Impl::requestFlush(QuicConnection &conn)
     }
 }
 
-void Http3Client::Impl::scheduleExpiry(QuicConnection &conn)
+void Http3Client::Impl::scheduleExpiry(ClientQuicConnection &conn)
 {
     if (conn.destroyed || conn.quicConn == nullptr || loop_ == nullptr)
     {
@@ -2432,7 +2423,7 @@ void Http3Client::Impl::scheduleExpiry(QuicConnection &conn)
     conn.expiryArmed = true;
 }
 
-void Http3Client::Impl::onExpiry(const std::shared_ptr<QuicConnection> &conn,
+void Http3Client::Impl::onExpiry(const std::shared_ptr<ClientQuicConnection> &conn,
                                  std::uint64_t generation)
 {
     if (!conn || conn->destroyed || conn->quicConn == nullptr ||
@@ -2458,7 +2449,7 @@ void Http3Client::Impl::onExpiry(const std::shared_ptr<QuicConnection> &conn,
     requestFlush(*conn);
 }
 
-bool Http3Client::Impl::writeConnectionClose(QuicConnection &conn, int libErr)
+bool Http3Client::Impl::writeConnectionClose(ClientQuicConnection &conn, int libErr)
 {
     if (conn.destroyed || conn.quicConn == nullptr)
     {
@@ -2508,7 +2499,7 @@ bool Http3Client::Impl::writeConnectionClose(QuicConnection &conn, int libErr)
 }
 
 void Http3Client::Impl::handleDatagram(
-    const std::shared_ptr<QuicConnection> &conn,
+    const std::shared_ptr<ClientQuicConnection> &conn,
     const unsigned char *data,
     std::size_t datalen,
     std::uint32_t ecn)
@@ -2565,7 +2556,7 @@ void Http3Client::Impl::handleDatagram(
 }
 
 void Http3Client::Impl::onUdpReadable(
-    const std::shared_ptr<QuicConnection> &conn)
+    const std::shared_ptr<ClientQuicConnection> &conn)
 {
 #if defined(__linux__)
     if (!conn || conn->destroyed || conn->fd < 0)
@@ -2639,7 +2630,7 @@ void Http3Client::Impl::onUdpReadable(
 }
 
 void Http3Client::Impl::onUdpWritable(
-    const std::shared_ptr<QuicConnection> &conn)
+    const std::shared_ptr<ClientQuicConnection> &conn)
 {
     if (conn && !conn->destroyed)
     {
@@ -2652,8 +2643,8 @@ void Http3Client::Impl::onUdpWritable(
 // ---------------------------------------------------------------------------
 
 void Http3Client::Impl::failStreamParseError(
-    QuicConnection *qc,
-    const std::shared_ptr<StreamState> &state)
+    ClientQuicConnection *qc,
+    const std::shared_ptr<ClientStreamState> &state)
 {
     if (!state || state->completed)
     {
@@ -2668,8 +2659,8 @@ void Http3Client::Impl::failStreamParseError(
 }
 
 void Http3Client::Impl::finishResponse(
-    QuicConnection *qc,
-    const std::shared_ptr<StreamState> &state)
+    ClientQuicConnection *qc,
+    const std::shared_ptr<ClientStreamState> &state)
 {
     if (!qc || !state || state->completed || !state->request ||
         state->request->done)
@@ -2715,7 +2706,7 @@ void Http3Client::Impl::finishResponse(
     completeRequest(state->request, ClientError::kOk, state.get());
 }
 
-int Http3Client::Impl::recvHeaderImpl(QuicConnection *qc,
+int Http3Client::Impl::recvHeaderImpl(ClientQuicConnection *qc,
                                       std::int64_t streamId,
                                       nghttp3_rcbuf *name,
                                       nghttp3_rcbuf *value,
@@ -2849,7 +2840,7 @@ nghttp3_ssize Http3Client::Impl::readRequestData(nghttp3_conn *conn,
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
     }
-    auto *state = static_cast<StreamState *>(streamUserData);
+    auto *state = static_cast<ClientStreamState *>(streamUserData);
     if (state == nullptr || !state->request)
     {
         *pflags |= NGHTTP3_DATA_FLAG_EOF;
@@ -2899,7 +2890,7 @@ int Http3Client::Impl::onStreamClose(nghttp3_conn *conn,
     (void)conn;
     (void)appErrorCode;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc)
     {
         return 0;
@@ -2930,7 +2921,7 @@ int Http3Client::Impl::onRecvData(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->quicConn || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -2983,7 +2974,7 @@ int Http3Client::Impl::onDeferredConsume(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->quicConn)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3002,7 +2993,7 @@ int Http3Client::Impl::onBeginHeaders(nghttp3_conn *conn,
                                       void *streamUserData)
 {
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3014,7 +3005,7 @@ int Http3Client::Impl::onBeginHeaders(nghttp3_conn *conn,
     // A stream we never submitted (server push / unknown): track it so
     // nghttp3 has a user-data pointer, then discard everything arriving
     // on it (request == nullptr checks in the other callbacks).
-    auto state = std::make_shared<StreamState>();
+    auto state = std::make_shared<ClientStreamState>();
     state->streamId = streamId;
     qc->streams.emplace(streamId, state);
     const int rc =
@@ -3040,7 +3031,7 @@ int Http3Client::Impl::onRecvHeader(nghttp3_conn *conn,
     (void)token;
     (void)flags;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3056,7 +3047,7 @@ int Http3Client::Impl::onEndHeaders(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3111,7 +3102,7 @@ int Http3Client::Impl::onBeginTrailers(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3136,7 +3127,7 @@ int Http3Client::Impl::onRecvTrailer(nghttp3_conn *conn,
     (void)token;
     (void)flags;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3152,7 +3143,7 @@ int Http3Client::Impl::onEndTrailers(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3175,7 +3166,7 @@ int Http3Client::Impl::onStopSending(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->quicConn)
     {
         return 0;
@@ -3198,7 +3189,7 @@ int Http3Client::Impl::onEndStream(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return NGHTTP3_ERR_CALLBACK_FAILURE;
@@ -3218,7 +3209,7 @@ int Http3Client::Impl::onResetStream(nghttp3_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->quicConn)
     {
         return 0;
@@ -3240,7 +3231,7 @@ int Http3Client::Impl::onShutdown(nghttp3_conn *conn,
                                   void *connUserData)
 {
     (void)conn;
-    auto *qc = static_cast<QuicConnection *>(connUserData);
+    auto *qc = static_cast<ClientQuicConnection *>(connUserData);
     if (!qc || qc->destroyed || !qc->owner)
     {
         return 0;
@@ -3253,7 +3244,7 @@ int Http3Client::Impl::onShutdown(nghttp3_conn *conn,
     if (id != NGHTTP3_SHUTDOWN_NOTICE_PUSH_ID)
     {
         // Streams at/above the GOAWAY id were not processed by the peer.
-        std::vector<std::shared_ptr<StreamState>> refused;
+        std::vector<std::shared_ptr<ClientStreamState>> refused;
         for (auto &kv : qc->streams)
         {
             if (kv.first >= id && kv.second && kv.second->request &&
@@ -3283,7 +3274,7 @@ int Http3Client::Impl::onShutdown(nghttp3_conn *conn,
 int Http3Client::Impl::onHandshakeCompleted(ngtcp2_conn *conn, void *userData)
 {
     (void)conn;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->quicConn || !qc->http3Conn ||
         qc->http3Bound || !qc->owner)
     {
@@ -3342,7 +3333,7 @@ int Http3Client::Impl::onRecvStreamData(ngtcp2_conn *conn,
 {
     (void)offset;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->http3Conn)
     {
         return NGTCP2_ERR_CALLBACK_FAILURE;
@@ -3383,7 +3374,7 @@ int Http3Client::Impl::onAckedStreamDataOffset(ngtcp2_conn *conn,
     (void)conn;
     (void)offset;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->http3Conn)
     {
         return 0;
@@ -3407,7 +3398,7 @@ int Http3Client::Impl::onQuicStreamClose(ngtcp2_conn *conn,
 {
     (void)conn;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->http3Conn)
     {
         return 0;
@@ -3436,7 +3427,7 @@ int Http3Client::Impl::onQuicStreamReset(ngtcp2_conn *conn,
     (void)conn;
     (void)finalSize;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->http3Conn)
     {
         return 0;
@@ -3525,7 +3516,7 @@ int Http3Client::Impl::onExtendMaxStreamData(ngtcp2_conn *conn,
     (void)conn;
     (void)maxData;
     (void)streamUserData;
-    auto *qc = static_cast<QuicConnection *>(userData);
+    auto *qc = static_cast<ClientQuicConnection *>(userData);
     if (!qc || qc->destroyed || !qc->http3Conn)
     {
         return 0;
@@ -3584,7 +3575,7 @@ ngtcp2_conn *Http3Client::Impl::getConnFromCryptoRef(
     {
         return nullptr;
     }
-    auto *qc = static_cast<QuicConnection *>(ref->user_data);
+    auto *qc = static_cast<ClientQuicConnection *>(ref->user_data);
     return qc ? qc->quicConn : nullptr;
 }
 

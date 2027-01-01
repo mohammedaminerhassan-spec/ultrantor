@@ -733,6 +733,8 @@ struct QuicConnection : public std::enable_shared_from_this<QuicConnection>
     EventLoop *loop{nullptr};
     InetAddress listenAddr;
 
+    // GnuTLS borrows credentials for the lifetime of the session.
+    std::shared_ptr<void> credentials;
     gnutls_session_t tlsSession{nullptr};
     ngtcp2_crypto_conn_ref cryptoRef{};
     ngtcp2_path_storage pathStorage{};
@@ -828,14 +830,13 @@ struct Http3Server::Impl : public std::enable_shared_from_this<Impl>
     std::vector<unsigned char> recvBuf_;
     unsigned char localAddrBuf_[128]{};
     unsigned int localAddrLen_{0};
-    void *tlsCredentials_{nullptr};
+    std::shared_ptr<void> tlsCredentials_;
     std::size_t totalPendingBytes_{0};
     bool started_{false};
 
     void start();
     void stop();
     bool loadTlsCredentials();
-    void freeTlsCredentials();
 
     void onUdpReadable();
     void onUdpWritable();
@@ -1041,19 +1042,8 @@ struct Http3Server::Impl : public std::enable_shared_from_this<Impl>
 // Lifecycle: UDP socket, GnuTLS credentials, per-connection teardown
 // ---------------------------------------------------------------------------
 
-void Http3Server::Impl::freeTlsCredentials()
-{
-    if (tlsCredentials_ != nullptr)
-    {
-        gnutls_certificate_free_credentials(
-            static_cast<gnutls_certificate_credentials_t>(tlsCredentials_));
-        tlsCredentials_ = nullptr;
-    }
-}
-
 bool Http3Server::Impl::loadTlsCredentials()
 {
-    freeTlsCredentials();
     if (certFile_.empty() || keyFile_.empty())
     {
         return false;
@@ -1083,7 +1073,8 @@ bool Http3Server::Impl::loadTlsCredentials()
         }
         return false;
     }
-    tlsCredentials_ = cred;
+    // Only publish a fully loaded key pair. Failed reloads keep the last good one.
+    tlsCredentials_.reset(cred, gnutls_certificate_free_credentials);
     return true;
 }
 
@@ -1275,7 +1266,7 @@ void Http3Server::Impl::stop()
         udpFd_ = -1;
     }
 #endif
-    freeTlsCredentials();
+    tlsCredentials_.reset();
 }
 
 void Http3Server::Impl::destroyConnection(
@@ -1469,9 +1460,10 @@ std::shared_ptr<QuicConnection> Http3Server::Impl::createConnection(
             return nullptr;
         }
     }
+    conn->credentials = tlsCredentials_;
     rc = gnutls_credentials_set(
         tls, GNUTLS_CRD_CERTIFICATE,
-        static_cast<gnutls_certificate_credentials_t>(tlsCredentials_));
+        conn->credentials.get());
     if (rc < 0)
     {
         LOG_ERROR << "Http3Server[" << name_
