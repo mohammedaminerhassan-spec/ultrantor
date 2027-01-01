@@ -44,6 +44,7 @@
 #include <ultrantor/net/TcpServer.h>
 
 // HTTP/1.1
+#include <ultrantor/http/FastHttpServer.h>
 #include <ultrantor/http/HttpClient.h>
 #include <ultrantor/http/HttpParser.h>
 #include <ultrantor/http/HttpServer.h>
