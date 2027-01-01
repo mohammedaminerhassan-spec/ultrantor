@@ -93,7 +93,8 @@ class FastHttpServer
         bool requireHostHttp11{config::kDefaultRequireHostHttp11};
     };
 
-    explicit FastHttpServer(Config cfg = {}) noexcept : cfg_(std::move(cfg))
+    FastHttpServer() noexcept = default;
+    explicit FastHttpServer(Config cfg) noexcept : cfg_(std::move(cfg))
     {
     }
 
