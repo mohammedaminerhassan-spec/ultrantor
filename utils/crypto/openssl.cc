@@ -5,7 +5,7 @@
 
 #include <cstdlib>
 
-#if OPENSSL_VERSION_MAJOR < 
+#if OPENSSL_VERSION_MAJOR < 3
 #include <openssl/md5.h>
 #include <openssl/sha.h>
 #endif
