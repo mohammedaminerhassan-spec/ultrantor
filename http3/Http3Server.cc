@@ -1446,19 +1446,7 @@ std::shared_ptr<QuicConnection> Http3Server::Impl::createConnection(
     conn->tlsSession = tls;
     gnutls_session_set_ptr(tls, &conn->cryptoRef);
 
-    rc = gnutls_priority_set_direct(
-        tls,
-        "NORMAL:-VERS-ALL:+VERS-TLS1.3:-ARCFOUR-128:-CBC:-MAC-ALL:"
-        "+AEAD:-SIGN-ALL:+SIGN-RSA-PSS-SHA256:+SIGN-RSA-PSS-SHA384:"
-        "+SIGN-RSA-PSS-SHA512:+SIGN-ECDSA-SHA256:+SIGN-ECDSA-SHA384:"
-        "+SIGN-ECDSA-SHA512:+SIGN-RSA-SHA256:+SIGN-RSA-SHA384:"
-        "+SIGN-RSA-SHA512:+SIGN-Ed25519:+SIGN-Ed448:+ECDHE-RSA:"
-        "+ECDHE-ECDSA:+DHE-RSA:-DHE-DSS:+CURVE-ALL:+GROUP-ALL",
-        nullptr);
-    if (rc < 0)
-    {
-        rc = gnutls_set_default_priority(tls);
-    }
+    rc = gnutls_priority_set_direct(tls, "NORMAL:-VERS-ALL:+VERS-TLS1.3", nullptr);
     if (rc < 0)
     {
         LOG_ERROR << "Http3Server[" << name_
@@ -1468,10 +1456,8 @@ std::shared_ptr<QuicConnection> Http3Server::Impl::createConnection(
         return nullptr;
     }
     {
-        gnutls_datum_t alpn{};
-        alpn.data = reinterpret_cast<unsigned char *>(
-            const_cast<char *>(NGHTTP3_ALPN_H3));
-        alpn.size = 3;
+        unsigned char protocol[] = {'h', '3'};
+        gnutls_datum_t alpn{protocol, 2};
         rc = gnutls_alpn_set_protocols(tls, &alpn, 1,
                                        GNUTLS_ALPN_MANDATORY);
         if (rc < 0)
@@ -1596,7 +1582,7 @@ std::shared_ptr<QuicConnection> Http3Server::Impl::createConnection(
     params.disable_active_migration = 1;
     params.active_connection_id_limit = 4;
 
-    ngtcp2_cid clientCid = hd.dcid;
+    ngtcp2_cid clientCid = hd.scid;
     rc = ngtcp2_conn_server_new(&conn->quicConn, &clientCid, &serverCid,
                                 &conn->pathStorage.path, hd.version,
                                 &callbacks, &settings, &params, nullptr,

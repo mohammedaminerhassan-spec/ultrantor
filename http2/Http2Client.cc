@@ -1250,7 +1250,8 @@ std::shared_ptr<Http2ClientSession> Http2ClientSession::create(
     const http::HttpParserLimits &limits,
     bool useTls)
 {
-    if (!conn)
+    if (!conn || (useTls && !conn->isSSLConnection()) ||
+        (conn->isSSLConnection() && conn->applicationProtocol() != "h2"))
     {
         return nullptr;
     }

@@ -545,6 +545,7 @@ struct QuicConnection : public std::enable_shared_from_this<QuicConnection>
     unsigned int localRawLen{0};
     InetAddress peerAddr;
     std::string hostForVerify;
+    bool peerRejected{false};
 
     std::array<unsigned char, kPacketBufSize> packetBuf{};
     std::array<unsigned char, kRecvBufSize> recvBuf{};
@@ -600,16 +601,17 @@ int verifyClientCert(gnutls_session_t session)
     auto *qc = ref ? static_cast<QuicConnection *>(ref->user_data) : nullptr;
     if (qc == nullptr)
     {
-        return GNUTLS_CERT_INVALID;
+        return GNUTLS_E_CERTIFICATE_ERROR;
     }
     unsigned int status = 0;
     const int rc = gnutls_certificate_verify_peers3(
         session, qc->hostForVerify.c_str(), &status);
     if (rc < 0 || status != 0)
     {
+        qc->peerRejected = true;
         LOG_ERROR << "Http3Client certificate verification failed for "
                   << qc->hostForVerify << " (status " << status << ')';
-        return GNUTLS_CERT_INVALID;
+        return GNUTLS_E_CERTIFICATE_ERROR;
     }
     return 0;
 }
@@ -980,6 +982,29 @@ void Http3Client::Impl::sendRequestInLoop(http::HttpClientRequest req,
         }
         return;
     }
+    // Resolve the authority before initiating TLS. Later requests cannot
+    // change the identity of an in-flight or established connection.
+    if (req.host.empty())
+    {
+        for (const auto &header : req.headers)
+        {
+            if (http::iequalsAscii(header.first, "host"))
+            {
+                req.host = header.second;
+                break;
+            }
+        }
+    }
+    if (req.host.empty())
+        req.host = serverAddr_.toIpPort();
+    const auto identity = hostNameForVerify(req.host);
+    if (identity.empty() || containsSpaceOrControl(req.host) ||
+        (conn_ && !http::iequalsAscii(identity, conn_->hostForVerify)))
+    {
+        if (cb)
+            cb(ClientError::kParseError, nullptr);
+        return;
+    }
     std::size_t outstanding = pending_.size();
     if (conn_)
     {
@@ -1012,17 +1037,6 @@ void Http3Client::Impl::sendRequestInLoop(http::HttpClientRequest req,
     }
     else if (conn_)
     {
-        if (!conn_->handshakeDone && !state->req.host.empty())
-        {
-            // The handshake has not reached peer verification yet (it runs
-            // on the first server flight we process), so the first queued
-            // request may still refine the SNI/verification host.
-            std::string refined = hostNameForVerify(state->req.host);
-            if (!refined.empty())
-            {
-                conn_->hostForVerify = std::move(refined);
-            }
-        }
         if (conn_->http3Bound)
         {
             conn_->drainDeferred = true;
@@ -1147,7 +1161,7 @@ void Http3Client::Impl::destroyConnection(
     {
         conn->channel->disableAll();
         conn->channel->remove();
-        conn->channel.reset();
+        // The connection owns the channel until event dispatch returns.
     }
 #if defined(__linux__)
     if (conn->fd >= 0)
@@ -1356,11 +1370,13 @@ bool Http3Client::Impl::startConnection()
     {
         LOG_TRACE << "Http3Client connect(UDP) failed: "
                   << std::strerror(errno);
+        failStart(ClientError::kConnectionFailed);
+        return false;
     }
 
     // SNI / verification host: first queued request's host wins, else the
-    // peer IP literal (sendRequestInLoop may refine it before the first
-    // server flight is processed).
+    // peer IP literal.
+
     conn->hostForVerify = serverAddr_.toIp();
     if (!pending_.empty() && pending_.front() &&
         !pending_.front()->req.host.empty())
@@ -1373,6 +1389,7 @@ bool Http3Client::Impl::startConnection()
     }
 
     conn->channel = std::make_unique<Channel>(loop_, fd);
+    conn->channel->tie(conn);
     std::weak_ptr<QuicConnection> weakConn = conn;
     std::weak_ptr<Impl> weakImpl = weak_from_this();
     conn->channel->setReadCallback([weakConn, weakImpl]() {
@@ -1467,19 +1484,7 @@ bool Http3Client::Impl::startConnection()
     }
     conn->tlsSession = tls;
     gnutls_session_set_ptr(tls, &conn->cryptoRef);
-    rc = gnutls_priority_set_direct(
-        tls,
-        "NORMAL:-VERS-ALL:+VERS-TLS1.3:-ARCFOUR-128:-CBC:-MAC-ALL:"
-        "+AEAD:-SIGN-ALL:+SIGN-RSA-PSS-SHA256:+SIGN-RSA-PSS-SHA384:"
-        "+SIGN-RSA-PSS-SHA512:+SIGN-ECDSA-SHA256:+SIGN-ECDSA-SHA384:"
-        "+SIGN-ECDSA-SHA512:+SIGN-RSA-SHA256:+SIGN-RSA-SHA384:"
-        "+SIGN-RSA-SHA512:+SIGN-Ed25519:+SIGN-Ed448:+ECDHE-RSA:"
-        "+ECDHE-ECDSA:+DHE-RSA:-DHE-DSS:+CURVE-ALL:+GROUP-ALL",
-        nullptr);
-    if (rc < 0)
-    {
-        rc = gnutls_set_default_priority(tls);
-    }
+    rc = gnutls_priority_set_direct(tls, "NORMAL:-VERS-ALL:+VERS-TLS1.3", nullptr);
     if (rc < 0)
     {
         LOG_ERROR << "Http3Client setting TLS priority failed: " << rc;
@@ -1487,12 +1492,8 @@ bool Http3Client::Impl::startConnection()
         return false;
     }
     {
-        gnutls_datum_t alpn{};
-        alpn.data = reinterpret_cast<unsigned char *>(
-            const_cast<char *>(NGHTTP3_ALPN_H3));
-        // sizeof-1: advertise the bare token ("h3"), not its terminator.
-        alpn.size =
-            static_cast<unsigned int>(sizeof(NGHTTP3_ALPN_H3) - 1);
+        unsigned char protocol[] = {'h', '3'};
+        gnutls_datum_t alpn{protocol, 2};
         rc = gnutls_alpn_set_protocols(tls, &alpn, 1, GNUTLS_ALPN_MANDATORY);
         if (rc < 0)
         {
@@ -1548,7 +1549,7 @@ bool Http3Client::Impl::startConnection()
     callbacks.stream_open = nullptr;
     callbacks.stream_close = &Impl::onQuicStreamClose;
     callbacks.recv_stateless_reset = &Impl::onRecvStatelessReset;
-    callbacks.recv_retry = nullptr;
+    callbacks.recv_retry = &ngtcp2_crypto_recv_retry_cb;
     callbacks.extend_max_local_streams_bidi = nullptr;
     callbacks.extend_max_local_streams_uni = nullptr;
     callbacks.rand = &Impl::onRand;
@@ -1678,8 +1679,6 @@ bool Http3Client::Impl::startConnection()
         failStart(ClientError::kConnectionFailed);
         return false;
     }
-    nghttp3_conn_set_max_client_streams_bidi(
-        conn->http3Conn, static_cast<std::size_t>(kMaxClientStreams));
     nghttp3_conn_set_max_concurrent_streams(
         conn->http3Conn, static_cast<std::size_t>(kMaxClientStreams));
 
@@ -2541,6 +2540,11 @@ void Http3Client::Impl::handleDatagram(
     const int readRc = ngtcp2_conn_read_pkt(conn->quicConn, &ps.path, &pi,
                                             data, datalen, nowNs());
     conn->inRead = false;
+    if (conn->peerRejected)
+    {
+        destroyConnection(conn, ClientError::kCertificateRejected, true);
+        return;
+    }
     if (readRc == 0)
     {
         requestFlush(*conn);

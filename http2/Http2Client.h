@@ -78,10 +78,9 @@ class ULTRANTOR_EXPORT Http2ClientSession
 
     // Returns nullptr when the nghttp2 session cannot be created (or when
     // the engine was compiled without USE_HTTP2). conn must be an already
-    // established connection; the session keeps it alive until teardown.
-    // useTls selects the :scheme pseudo header ("https" instead of
-    // "http"); it is also implied when conn already reports an SSL
-    // connection. Leave it false for cleartext (h2c) connections.
+    // established connection. TLS requires negotiated h2. Passing useTls
+    // also rejects plaintext connections. Otherwise prior-knowledge h2c
+    // is accepted on a plaintext connection.
     static std::shared_ptr<Http2ClientSession> create(
         const TcpConnectionPtr &conn,
         const http::HttpParserLimits &limits = {},

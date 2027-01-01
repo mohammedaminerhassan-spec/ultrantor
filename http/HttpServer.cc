@@ -843,7 +843,9 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
         const char *data = buf->peek();
         const std::size_t len = buf->readableBytes();
         bool isH2 = conn->applicationProtocol() == "h2";
-        if (!isH2)
+        if (!isH2 && conn->isSSLConnection())
+            ctx->http2Decided = true;
+        else if (!isH2)
         {
             if (http2::Http2ServerSession::looksLikeHttp2Preface(data, len))
             {
@@ -866,7 +868,8 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
                 session->onMessage(buf);
                 return;
             }
-            // No nghttp2 session: fall through to the HTTP/1.1 parser.
+            conn->forceClose();
+            return;
         }
     }
 #endif

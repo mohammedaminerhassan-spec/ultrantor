@@ -1,11 +1,11 @@
 #pragma once
 
 // ============================================================================
-// ultrantor::http::FastHttpServer — Zero-Overhead Thread-Per-Core HTTP/1.1
+// ultrantor::http::FastHttpServer — Thread-Per-Core HTTP/1.1
 // ----------------------------------------------------------------------------
 // Linux epoll edge-triggered + SO_REUSEPORT reactor designed to rival/beat
 // uWebSockets & Chttp-web on raw HTTP/1.1 RPS, latency, and RAM:
-//   - Zero std::shared_ptr, zero virtual dispatch, zero std::atomic hot path
+//   - Borrowed response views or owned JSON for dynamic content
 //   - Shared per-worker 64 KB recv buffer + 64 KB send cork buffer
 //   - On-demand pending TX buffer (allocated ONLY on EAGAIN/EWOULDBLOCK)
 //   - O(1) epoll_event.data.u32 slot dispatch (no hash/map lookup)
@@ -16,8 +16,10 @@
 #if defined(__linux__)
 
 #include <ultrantor/utils/Config.h>
-#include <ultrantor/security/IpConnLimiter.h>
-#include <ultrantor/security/RateLimiter.h>
+#include <ultrantor/http/HttpParser.h>
+#include <ultrantor/utils/MsgBuffer.h>
+#include <memory>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -49,6 +51,14 @@ struct FastResponse
     std::string_view contentType{"text/plain"};
     std::string_view body;
     bool keepAlive{true};
+
+    // Keep generated JSON alive until the worker serializes the response.
+    std::shared_ptr<const std::string> storage;
+    void jsonOwned(std::string value, int code = 200)
+    {
+        storage = std::make_shared<const std::string>(std::move(value));
+        json(*storage, code);
+    }
 
     void text(std::string_view b, int code = 200) noexcept
     {
@@ -143,10 +153,18 @@ class FastHttpServer
         FastHandler handler;
     };
 
+    struct Input
+    {
+        MsgBuffer bytes;
+        HttpRequestParser parser;
+        explicit Input(HttpParserLimits limits) : parser(limits) {}
+    };
+
     struct Conn
     {
         int fd{-1};
-        std::string partial;   // Only non-empty on partial/fragmented requests
+        std::unique_ptr<Input> input;
+        bool closing{false};
         std::string pending;   // Allocated ONLY on EAGAIN/EWOULDBLOCK
         std::size_t pendingOff{0};
         bool writeArmed{false};
@@ -207,7 +225,7 @@ class FastHttpServer
                                                       const FastResponse &res) noexcept
     {
         const auto sl = statusLine(res.status);
-        const std::size_t needed = sl.size() + 64 + res.contentType.size() + res.body.size();
+        const std::size_t needed = sl.size() + 80 + res.contentType.size() + res.body.size();
         if (ULTRANTOR_UNLIKELY(pos + needed > cap))
             return;
 
@@ -260,7 +278,8 @@ class FastHttpServer
         ::epoll_ctl(epfd, EPOLL_CTL_DEL, c.fd, nullptr);
         ::close(c.fd);
         c.fd = -1;
-        c.partial.clear();
+        c.input.reset();
+        c.closing = false;
         c.pending.clear();
         c.pendingOff = 0;
         c.writeArmed = false;
@@ -326,6 +345,11 @@ class FastHttpServer
         lev.data.u32 = kListenTag;
         ::epoll_ctl(epfd, EPOLL_CTL_ADD, lfd, &lev);
 
+        HttpParserLimits limits;
+        limits.maxHeaderBytes = cfg_.maxHeaderBytes;
+        limits.maxBodyBytes = cfg_.maxBodyBytes;
+        limits.requireHostHttp11 = cfg_.requireHostHttp11;
+        HttpRequestView parsed;
         std::vector<Conn> conns(cfg_.maxConns);
         std::vector<std::uint32_t> freeList;
         freeList.reserve(cfg_.maxConns);
@@ -410,6 +434,12 @@ class FastHttpServer
                         continue;
                 }
 
+                if (c.closing)
+                {
+                    if (c.pending.empty())
+                        closeConn(epfd, c, tag, freeList);
+                    continue;
+                }
                 if (evf & EPOLLIN)
                 {
                     for (;;)
@@ -423,86 +453,42 @@ class FastHttpServer
                             break;
                         }
 
-                        std::string_view input;
-                        if (ULTRANTOR_LIKELY(c.partial.empty()))
-                        {
-                            input = std::string_view(recvBuf.data(), static_cast<std::size_t>(n));
-                        }
-                        else
-                        {
-                            c.partial.append(recvBuf.data(), static_cast<std::size_t>(n));
-                            input = c.partial;
-                        }
-
-                        std::size_t consumed = 0;
+                        if (!c.input)
+                            c.input = std::make_unique<Input>(limits);
+                        auto &input = *c.input;
+                        input.bytes.append(recvBuf.data(), static_cast<std::size_t>(n));
                         std::size_t sendPos = 0;
                         bool closeAfter = false;
-
-                        while (consumed < input.size())
+                        while (input.bytes.readableBytes())
                         {
-                            const std::string_view rem = input.substr(consumed);
-                            const std::size_t hdrEnd = rem.find("\r\n\r\n");
-                            if (ULTRANTOR_UNLIKELY(hdrEnd == std::string_view::npos))
-                            {
-                                if (rem.size() > cfg_.maxHeaderBytes)
-                                {
-                                    FastResponse err;
-                                    err.text("Request Header Fields Too Large", 431);
-                                    err.keepAlive = false;
-                                    appendResponse(sendBuf.data(), sendPos, sendBuf.size(), err);
-                                    closeAfter = true;
-                                    consumed = input.size();
-                                }
+                            std::size_t reqLen = 0;
+                            ParseErrorKind error{};
+                            const auto status = input.parser.parse(input.bytes, parsed, reqLen, &error);
+                            if (status == ParseStatus::kIncomplete)
                                 break;
-                            }
 
-                            const std::size_t reqLen = hdrEnd + 4;
-                            const std::string_view hdr = rem.substr(0, hdrEnd);
-
-                            // Parse request line: "METHOD /path HTTP/1.1\r\n..."
-                            const std::size_t lineEnd = hdr.find("\r\n");
-                            const std::string_view reqLine =
-                                lineEnd == std::string_view::npos ? hdr : hdr.substr(0, lineEnd);
-                            const std::size_t sp1 = reqLine.find(' ');
-                            if (ULTRANTOR_UNLIKELY(sp1 == std::string_view::npos))
-                            {
-                                FastResponse err;
-                                err.text("Bad Request", 400);
-                                err.keepAlive = false;
-                                appendResponse(sendBuf.data(), sendPos, sendBuf.size(), err);
-                                closeAfter = true;
-                                consumed = input.size();
-                                break;
-                            }
-                            const std::size_t sp2 = reqLine.find(' ', sp1 + 1);
-                            if (ULTRANTOR_UNLIKELY(sp2 == std::string_view::npos))
-                            {
-                                FastResponse err;
-                                err.text("Bad Request", 400);
-                                err.keepAlive = false;
-                                appendResponse(sendBuf.data(), sendPos, sendBuf.size(), err);
-                                closeAfter = true;
-                                consumed = input.size();
-                                break;
-                            }
-
-                            const std::string_view method = reqLine.substr(0, sp1);
-                            std::string_view target = reqLine.substr(sp1 + 1, sp2 - sp1 - 1);
-                            if (const std::size_t q = target.find('?'); q != std::string_view::npos)
-                                target = target.substr(0, q);
-
-                            FastRequest req{method, target, {}, true};
                             FastResponse res;
-                            if (FastHandler h = matchRoute(method, target))
+                            if (status == ParseStatus::kError || !reqLen)
                             {
-                                h(req, res);
+                                res.text("Bad Request", 400);
+                                if (error == ParseErrorKind::kHeaderTooLarge)
+                                    res.text("Request Header Fields Too Large", 431);
+                                if (error == ParseErrorKind::kPayloadTooLarge)
+                                    res.text("Payload Too Large", 413);
+                                res.keepAlive = false;
                             }
                             else
                             {
-                                res.text("Not Found", 404);
+                                FastRequest req{parsed.methodStr, parsed.path, parsed.body, parsed.keepAlive};
+                                if (auto handler = matchRoute(req.method, req.path))
+                                    handler(req, res);
+                                else
+                                    res.text("Not Found", 404);
+                                res.keepAlive = res.keepAlive && req.keepAlive;
                             }
 
-                            if (ULTRANTOR_UNLIKELY(sendPos + 256 + res.body.size() > sendBuf.size()))
+                            const auto needed = 256 + res.contentType.size() + res.body.size();
+                            if (ULTRANTOR_UNLIKELY(sendPos && sendPos + needed > sendBuf.size()))
                             {
                                 // Flush cork buffer before appending more.
                                 if (c.pending.empty())
@@ -519,25 +505,16 @@ class FastHttpServer
                                 }
                                 sendPos = 0;
                             }
+                            if (needed > sendBuf.size())
+                                sendBuf.resize(needed);
                             appendResponse(sendBuf.data(), sendPos, sendBuf.size(), res);
-                            consumed += reqLen;
+                            input.bytes.retrieve(reqLen);
+                            input.parser.reset();
                             if (ULTRANTOR_UNLIKELY(!res.keepAlive))
                             {
                                 closeAfter = true;
                                 break;
                             }
-                        }
-
-                        if (consumed < input.size() && !closeAfter)
-                        {
-                            if (c.partial.empty())
-                                c.partial.assign(input.data() + consumed, input.size() - consumed);
-                            else if (consumed > 0)
-                                c.partial.erase(0, consumed);
-                        }
-                        else
-                        {
-                            c.partial.clear();
                         }
 
                         if (ULTRANTOR_LIKELY(sendPos > 0))
@@ -573,8 +550,10 @@ class FastHttpServer
 
                         if (ULTRANTOR_UNLIKELY(closeAfter || !c.inUse))
                         {
-                            if (c.inUse)
+                            if (c.inUse && c.pending.empty())
                                 closeConn(epfd, c, tag, freeList);
+                            else if (c.inUse)
+                                c.closing = true;
                             break;
                         }
                     }

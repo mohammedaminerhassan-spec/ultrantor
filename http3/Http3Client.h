@@ -38,6 +38,7 @@
 //      kDisconnected     - connection torn down, peer closed/reset the
 //                          stream, or a GOAWAY refused the request.
 //      kTimeout          - per-request deadline expired.
+//      kCertificateRejected - TLS peer identity verification failed.
 //      kParseError       - malformed response (bad/missing :status,
 //                          header/body limits exceeded, bad or mismatched
 //                          Content-Length, control characters in fields).
@@ -84,7 +85,8 @@ enum class ClientError : std::uint8_t
     kConnectionFailed,
     kDisconnected,
     kTimeout,
-    kParseError
+    kParseError,
+    kCertificateRejected
 };
 
 class ULTRANTOR_EXPORT Http3Client

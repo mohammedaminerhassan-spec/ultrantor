@@ -76,3 +76,13 @@
 #include <ultrantor/security/IpConnLimiter.h>
 #include <ultrantor/security/RateLimiter.h>
 #include <ultrantor/security/SipHash.h>
+
+#ifdef ULTRANTOR_HAS_ARGON2
+#include <ultrantor/security/PasswordHash.h>
+#endif
+#ifdef ULTRANTOR_HAS_SSH
+#include <ultrantor/security/SshClient.h>
+#endif
+#ifdef USE_OPENSSL
+#include <ultrantor/security/WebTls.h>
+#endif

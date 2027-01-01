@@ -1,12 +1,62 @@
-name: Ultrantor Build Matrix
+name: Ultrantor vs Chttp Arena Benchmark and Tests
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, perf/measure-http]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
+  arena:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Ultrantor at the revision being tested
+        uses: actions/checkout@v4
+        with:
+          path: ultrantor
+          persist-credentials: false
+
+      - name: Checkout Chttp-web arena baseline
+        uses: actions/checkout@v4
+        with:
+          repository: mohammedaminerhassan-spec/Chttp-web
+          ref: a13d12c18725e3f5a63c791e8c87bd16c5fa8b8e
+          path: Chttp-web
+          persist-credentials: false
+
+      - name: Install tools (wrk, python3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake ninja-build wrk python3
+
+      - name: Build Chttp-web and ultrantor
+        run: |
+          cmake -S Chttp-web/benchmarks/arena/chttp -B build-chttp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-chttp -j$(nproc)
+
+          cmake -S ultrantor/benchmarks/arena/ultrantor -B build-ultrantor -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DULTRANTOR_DIR=$PWD/ultrantor \
+            -DULTRANTOR_PERFORMANCE_MODE=ON -DULTRANTOR_SECURITY_MODE=OFF \
+            -DULTRANTOR_ENABLE_FAST_JSON=ON
+          cmake --build build-ultrantor -j$(nproc)
+
+      - name: Run HTTP/1.1 + Pipelined x16 + JSON + RSS arena benchmark
+        run: |
+          python3 ultrantor/benchmarks/arena/run.py
+
+      - name: Save benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: arena-results
+          path: |
+            arena.json
+            arena.md
+          if-no-files-found: error
+
   build-matrix:
     runs-on: ubuntu-latest
     strategy:
@@ -37,7 +87,7 @@ jobs:
         if: matrix.sec == 'ON'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          sudo apt-get install -y pkg-config libssl-dev libsodium-dev libssh-dev
 
       - name: Configure (${{ matrix.name }})
         run: |
@@ -45,11 +95,36 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DULTRANTOR_PERFORMANCE_MODE=${{ matrix.perf }} \
             -DULTRANTOR_SECURITY_MODE=${{ matrix.sec }} \
+            -DULTRANTOR_BUILD_TESTS=ON \
             -DULTRANTOR_ENABLE_FAST_JSON=ON \
             -DULTRANTOR_MINIMAL_RAM=${{ matrix.minimal }}
 
       - name: Build (${{ matrix.name }})
         run: cmake --build build-${{ matrix.name }} -j$(nproc)
 
+      - name: Check JSON, HTTP framing and enabled security features
+        run: ctest --test-dir build-${{ matrix.name }} --output-on-failure
+
       - name: Report static library size (${{ matrix.name }})
         run: ls -lh build-${{ matrix.name }}/libultrantor.a
+
+  native-wire:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    timeout-minutes: 20
+    steps:
+      - name: Install native protocol libraries
+        run: |
+          apt-get update
+          apt-get install -y ca-certificates git cmake ninja-build g++ pkg-config openssl \
+            libssl-dev libsodium-dev libssh-dev libnghttp2-dev libnghttp3-dev \
+            libngtcp2-dev libngtcp2-crypto-gnutls-dev libgnutls28-dev
+      - uses: actions/checkout@v4
+      - name: Build native clients and servers
+        run: |
+          cmake -S . -B wire -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DULTRANTOR_BUILD_TESTS=ON -DULTRANTOR_SECURITY_MODE=ON \
+            -DULTRANTOR_ENABLE_HTTP2=ON -DULTRANTOR_ENABLE_HTTP3=ON
+          cmake --build wire -j2
+      - name: Test TLS, HTTP/2 and HTTP/3 on loopback
+        run: ctest --test-dir wire --output-on-failure

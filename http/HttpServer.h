@@ -284,7 +284,7 @@ class ULTRANTOR_EXPORT HttpServer : NonCopyable
     }
 
     // Per-request deadline: a partial request not completed within this
-    // many seconds force-closes the connection. 0 (default) disables.
+    // many seconds force-closes the connection. 0 disables. Security mode defaults to 30 seconds.
     void setRequestTimeoutSeconds(double seconds) noexcept
     {
         requestTimeoutSec_ = seconds;
@@ -432,7 +432,7 @@ class ULTRANTOR_EXPORT HttpServer : NonCopyable
     RadixRouter router_;
     HttpParserLimits limits_;
     bool includeDate_{false};
-    double requestTimeoutSec_{0};
+    double requestTimeoutSec_{config::kDefaultRequestTimeoutMs / 1000.0};
     ConnectionCallback establishedCallback_;
     ConnectionCallback closedCallback_;
 #if ULTRANTOR_SECURITY_MODE

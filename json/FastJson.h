@@ -15,6 +15,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <string>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
 
 namespace ultrantor
 {
@@ -68,6 +73,24 @@ class YyJsonDoc
         std::string_view sv) noexcept
     {
         return YyJsonDoc(yyjson_read(sv.data(), sv.size(), 0));
+    }
+
+    static YyJsonDoc parse(std::string_view input, yyjson_read_err &error) noexcept
+    {
+        error = {};
+        return YyJsonDoc(yyjson_read_opts(const_cast<char *>(input.data()),
+                                          input.size(), 0, nullptr, &error));
+    }
+
+    yyjson_val *find(const char *key) const noexcept
+    {
+        return key && root() ? yyjson_obj_get(root(), key) : nullptr;
+    }
+
+    double getDouble(const char *key, double fallback = 0) const noexcept
+    {
+        auto *value = find(key);
+        return value && yyjson_is_num(value) ? yyjson_get_num(value) : fallback;
     }
 
     // Zero-malloc parse using caller-supplied stack/arena buffer.
@@ -152,9 +175,68 @@ class YyJsonMutDoc
 
     ULTRANTOR_FORCE_INLINE yyjson_mut_val *createObj() noexcept
     {
+        if (!doc_)
+            return nullptr;
         yyjson_mut_val *obj = yyjson_mut_obj(doc_);
         yyjson_mut_doc_set_root(doc_, obj);
         return obj;
+    }
+
+    yyjson_mut_val *createArray() noexcept
+    {
+        if (!doc_)
+            return nullptr;
+        auto *arr = yyjson_mut_arr(doc_);
+        yyjson_mut_doc_set_root(doc_, arr);
+        return arr;
+    }
+
+    // Copies the key. Values must be unattached nodes of this document.
+    bool put(yyjson_mut_val *obj, std::string_view key, yyjson_mut_val *v) noexcept
+    {
+        if (!doc_ || !obj || !v)
+            return false;
+        auto *k = yyjson_mut_strncpy(doc_, key.empty() ? "" : key.data(), key.size());
+        return k && yyjson_mut_obj_add(obj, k, v);
+    }
+
+    yyjson_mut_val *addObject(yyjson_mut_val *obj, std::string_view key) noexcept
+    {
+        auto *child = doc_ ? yyjson_mut_obj(doc_) : nullptr;
+        return put(obj, key, child) ? child : nullptr;
+    }
+
+    yyjson_mut_val *addArray(yyjson_mut_val *obj, std::string_view key) noexcept
+    {
+        auto *arr = doc_ ? yyjson_mut_arr(doc_) : nullptr;
+        return put(obj, key, arr) ? arr : nullptr;
+    }
+
+    bool appendString(yyjson_mut_val *arr, std::string_view value) noexcept
+    {
+        if (!doc_ || !arr)
+            return false;
+        auto *v = yyjson_mut_strncpy(doc_, value.empty() ? "" : value.data(), value.size());
+        return v && yyjson_mut_arr_add_val(arr, v);
+    }
+
+    bool addDouble(yyjson_mut_val *obj, std::string_view key, double value) noexcept
+    {
+        return doc_ && std::isfinite(value) && put(obj, key, yyjson_mut_real(doc_, value));
+    }
+
+    bool addNull(yyjson_mut_val *obj, std::string_view key) noexcept
+    {
+        return doc_ && put(obj, key, yyjson_mut_null(doc_));
+    }
+
+    std::string stringify() const
+    {
+        std::size_t n = 0;
+        std::unique_ptr<char, decltype(&std::free)> out(doc_ ? write(n) : nullptr, &std::free);
+        if (!out)
+            throw std::runtime_error("JSON serialization failed");
+        return std::string(out.get(), n);
     }
 
     bool addStrCopy(yyjson_mut_val *obj, const char *k, const char *v) noexcept
@@ -172,17 +254,17 @@ class YyJsonMutDoc
     {
         return yyjson_mut_obj_add_str(doc_, obj, k, v);
     }
-    ULTRANTOR_FORCE_INLINE void addInt(yyjson_mut_val *obj,
+    ULTRANTOR_FORCE_INLINE bool addInt(yyjson_mut_val *obj,
                                        const char *k,
                                        std::int64_t v) noexcept
     {
-        yyjson_mut_obj_add_sint(doc_, obj, k, v);
+        return doc_ && obj && k && put(obj, k, yyjson_mut_sint(doc_, v));
     }
-    ULTRANTOR_FORCE_INLINE void addBool(yyjson_mut_val *obj,
+    ULTRANTOR_FORCE_INLINE bool addBool(yyjson_mut_val *obj,
                                         const char *k,
                                         bool v) noexcept
     {
-        yyjson_mut_obj_add_bool(doc_, obj, k, v);
+        return doc_ && obj && k && put(obj, k, yyjson_mut_bool(doc_, v));
     }
 
     [[nodiscard]] ULTRANTOR_FORCE_INLINE char *write(
