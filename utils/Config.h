@@ -78,7 +78,7 @@ inline constexpr std::size_t kIoUringBufRingBufferSize = 16 * 1024;
 #else
 // ---- ECO / LOW-RAM MODE (minimal RSS like Chttp-web, fast & stable RPS) -----
 inline constexpr bool kPerformanceMode = false;
-inline constexpr std::size_t kSlabRegionBytes = 8 * 1024;
+inline constexpr std::size_t kSlabRegionBytes = 16 * 1024;
 inline constexpr std::size_t kSlabMaxPooledBlockSize = 16 * 1024;
 inline constexpr int kEpollInitEventListSize = 64;
 inline constexpr std::size_t kEpollMaxEventListSize = 1024;

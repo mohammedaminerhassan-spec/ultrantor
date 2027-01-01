@@ -20,6 +20,8 @@ class SlabAllocator final
     static constexpr std::size_t kMaxPooledBlockSize =
         config::kSlabMaxPooledBlockSize;
     static constexpr std::size_t kRegionBytes = config::kSlabRegionBytes;
+    static_assert(kRegionBytes >= kMaxPooledBlockSize,
+                  "SlabAllocator: kRegionBytes must be >= kMaxPooledBlockSize");
 
     static void *allocate(std::size_t bytes)
     {
