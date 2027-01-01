@@ -123,9 +123,18 @@ if(NOT _ULTRANTOR_DIR_NAME STREQUAL "ultrantor")
     file(CREATE_LINK "${CMAKE_CURRENT_SOURCE_DIR}" "${ULTRANTOR_INCLUDE_ROOT}/ultrantor" SYMBOLIC)
 endif()
 
-target_include_directories(ultrantor PUBLIC
-    "${ULTRANTOR_INCLUDE_ROOT}"
-    "${CMAKE_CURRENT_SOURCE_DIR}"
+target_include_directories(ultrantor
+    PUBLIC
+        "${ULTRANTOR_INCLUDE_ROOT}"
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/utils"
+        "${CMAKE_CURRENT_SOURCE_DIR}/net"
+        "${CMAKE_CURRENT_SOURCE_DIR}/net/inner"
+        "${CMAKE_CURRENT_SOURCE_DIR}/net/inner/poller"
+        "${CMAKE_CURRENT_SOURCE_DIR}/net/inner/tlsprovider"
+        "${CMAKE_CURRENT_SOURCE_DIR}/http"
+        "${CMAKE_CURRENT_SOURCE_DIR}/websocket"
 )
 
 target_compile_definitions(ultrantor PUBLIC
