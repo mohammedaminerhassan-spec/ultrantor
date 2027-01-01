@@ -437,7 +437,7 @@ ssize_t trySendDatagram(int fd,
                 }
                 if (msg.msg_control != nullptr)
                 {
-                    cmsg->cmsg_len = need;
+                    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
                     std::memcpy(CMSG_DATA(cmsg), &ecn, sizeof(int));
                 }
             }
@@ -2219,10 +2219,7 @@ bool Http3Client::Impl::pumpConnection(QuicConnection &conn)
             }
         }
         const bool hasH3Data = streamId != -1;
-        if (!hasH3Data && triedIdle)
-        {
-            break;
-        }
+        // Drain all pending QUIC handshake packets, even without HTTP data.
 
         ngtcp2_path_storage outPs{};
         ngtcp2_path_storage_init(
@@ -2284,22 +2281,14 @@ bool Http3Client::Impl::pumpConnection(QuicConnection &conn)
             fatal = true;
             break;
         }
+        // Congestion or pacing can temporarily prevent writes. Only
+        // STREAM_DATA_BLOCKED should block a stream in nghttp3.
         if (nwritten == 0)
-        {
-            if (hasH3Data && conn.http3Conn != nullptr)
-            {
-                nghttp3_conn_block_stream(conn.http3Conn, streamId);
-                if (!triedIdle)
-                {
-                    continue;
-                }
-            }
             break;
-        }
 
         progress = true;
-        ngtcp2_conn_update_pkt_tx_time(conn.quicConn, ts);
-        if (hasH3Data && conn.http3Conn != nullptr)
+        LOG_TRACE << "QUIC sent bytes " << nwritten;
+        if (hasH3Data && pdatalen >= 0 && conn.http3Conn != nullptr)
         {
             const std::size_t accepted =
                 pdatalen > 0 ? static_cast<std::size_t>(pdatalen) : 0;
@@ -2320,6 +2309,8 @@ bool Http3Client::Impl::pumpConnection(QuicConnection &conn)
         }
     }
 
+    if (progress)
+        ngtcp2_conn_update_pkt_tx_time(conn.quicConn, nowNs());
     conn.pumping = false;
     if (fatal)
     {
@@ -2540,6 +2531,7 @@ void Http3Client::Impl::handleDatagram(
     const int readRc = ngtcp2_conn_read_pkt(conn->quicConn, &ps.path, &pi,
                                             data, datalen, nowNs());
     conn->inRead = false;
+    LOG_TRACE << "QUIC read bytes " << datalen << " result " << readRc;
     if (conn->peerRejected)
     {
         destroyConnection(conn, ClientError::kCertificateRejected, true);

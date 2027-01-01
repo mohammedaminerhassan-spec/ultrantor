@@ -8,12 +8,17 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
         return 2;
-    const bool untrusted = argc > 2;
+    const std::string_view mode = argc > 2 ? argv[2] : "tls";
+    const bool untrusted = mode == "untrusted";
+    const bool mismatch = mode == "mismatch";
+    const bool reject = mismatch || untrusted;
+    const bool tls = mode != "plain";
+    Logger::setLogLevel(Logger::kTrace);
     EventLoop loop;
     bool passed = false;
     bool delivered = false;
     http::HttpClientRequest request;
-    request.host = "localhost";
+    request.host = mismatch ? "wrong.example" : "localhost";
     request.method = "POST";
     request.path = "/echo";
     request.body = R"({"ok":true})";
@@ -31,7 +36,7 @@ int main(int argc, char **argv)
 #ifdef USE_HTTP3
         if constexpr (std::is_same_v<Error, http3::ClientError>)
         {
-            if (untrusted)
+            if (reject)
             {
                 passed = !delivered && !r && err == Error::kCertificateRejected;
                 loop.quit();
@@ -39,11 +44,37 @@ int main(int argc, char **argv)
             }
         }
 #endif
+        if (reject)
+        {
+            passed = !delivered && !r && err == Error::kConnectionFailed;
+            loop.quit();
+            return;
+        }
         passed = delivered && err == Error::kOk && r &&
                      r->statusCode == 200 && r->body == request.body;
         loop.quit();
     };
     loop.runAfter(9.0, [&] { loop.quit(); });
+    if (std::string_view(argv[1]) == "1")
+    {
+        InetAddress addr("127.0.0.1", 28841);
+        http::HttpServer server(&loop, addr, "h1-test");
+        server.setAsyncHandler([&](const auto &r, auto w, const auto &) { echo(r, w); });
+        TLSPolicyPtr policy;
+#ifdef USE_OPENSSL
+        if (tls)
+        {
+            server.enableSSL(security::webServerTls("localhost.pem", "localhost.key"));
+            policy = security::webClientTls(request.host);
+            policy->setUseSystemCertStore(false).setCaPath(untrusted ? "unrelated.pem" : "localhost.pem");
+        }
+#endif
+        auto client = http::HttpClient::newHttpClient(&loop, addr, tls, policy);
+        server.start();
+        loop.runAfter(0.05, [&] { client->sendRequest(request, finish); });
+        loop.loop();
+        return passed ? 0 : 1;
+    }
 #ifdef USE_HTTP2
     if (std::string_view(argv[1]) == "2")
     {
@@ -53,10 +84,18 @@ int main(int argc, char **argv)
         std::shared_ptr<http2::Http2ClientSession> session;
         auto tcp = std::make_shared<TcpClient>(&loop, addr, "h2-client");
 #ifdef USE_OPENSSL
-        server.enableSSL(security::webServerTls("localhost.pem", "localhost.key"));
-        auto policy = security::webClientTls("localhost", true);
-        policy->setUseSystemCertStore(false).setCaPath("localhost.pem");
-        tcp->enableSSL(policy);
+        if (tls)
+        {
+            server.enableSSL(security::webServerTls("localhost.pem", "localhost.key"));
+            auto policy = security::webClientTls(request.host, true);
+            policy->setUseSystemCertStore(false).setCaPath(untrusted ? "unrelated.pem" : "localhost.pem");
+            tcp->enableSSL(policy);
+            tcp->setSSLErrorCallback([&](SSLError error) {
+                passed = reject && !delivered && (error == SSLError::kSSLInvalidCertificate ||
+                                                  error == SSLError::kSSLHandshakeError);
+                loop.quit();
+            });
+        }
 #endif
         tcp->setConnectionCallback([&](const TcpConnectionPtr &c) {
             if (!c->connected())
@@ -66,7 +105,7 @@ int main(int argc, char **argv)
                 return;
             }
 #ifdef USE_OPENSSL
-            if (!c->isSSLConnection() || c->applicationProtocol() != "h2")
+            if (tls && (!c->isSSLConnection() || c->applicationProtocol() != "h2"))
             {
                 loop.quit();
                 return;

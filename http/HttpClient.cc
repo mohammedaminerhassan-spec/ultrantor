@@ -276,6 +276,14 @@ void HttpClient::connectInLoop()
             if (auto self = weakSelf.lock())
                 self->onMessage(conn, buf);
         });
+    tcpClient_->setSSLErrorCallback([weakSelf](SSLError) {
+        if (auto self = weakSelf.lock())
+        {
+            self->connecting_ = false;
+            self->conn_.reset();
+            self->failAllPending(ClientError::kConnectionFailed);
+        }
+    });
     tcpClient_->setConnectionErrorCallback([weakSelf]() {
         if (auto self = weakSelf.lock())
         {
