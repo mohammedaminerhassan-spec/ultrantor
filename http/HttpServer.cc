@@ -681,8 +681,10 @@ void HttpServer::releaseConnContext(std::shared_ptr<ConnContext> &&ctx)
     ctx->http2Session.reset();
     ctx->http2Decided = false;
     ctx->upgraded = false;
+#if !ULTRANTOR_PERFORMANCE_MODE
     if (ctx->outBuf.capacityBytes() > kOutBufShrinkBytes)
         ctx->outBuf.releaseAll();
+#endif
     ctx->timeoutTimer = ultrantor::InvalidTimerId;
     ctx->timeoutGeneration = 0;
     pool.push_back(std::move(ctx));
@@ -1046,16 +1048,18 @@ void HttpServer::onMessage(const TcpConnectionPtr &conn, MsgBuffer *buf)
         }
     }
 
-    if (ctx->outBuf.readableBytes() > 0)
+    if (ULTRANTOR_LIKELY(ctx->outBuf.readableBytes() > 0))
     {
         conn->send(ctx->outBuf.peek(), ctx->outBuf.readableBytes());
         ctx->outBuf.retrieveAll();
+#if !ULTRANTOR_PERFORMANCE_MODE
         if (ctx->outBuf.capacityBytes() > kOutBufShrinkBytes)
         {
             ctx->outBuf.releaseAll();
         }
+#endif
     }
-    if (closeAfterSend)
+    if (ULTRANTOR_UNLIKELY(closeAfterSend))
     {
         conn->shutdown();
         return;

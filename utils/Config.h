@@ -73,6 +73,8 @@ inline constexpr std::size_t kWriteHighWaterMarkBytes = 1024 * 1024;
 inline constexpr std::size_t kOutBufShrinkBytes = 64 * 1024;
 inline constexpr std::size_t kMaxPooledConnContexts = 4096;
 inline constexpr std::size_t kNodeQueueRetainSlots = 256;
+inline constexpr std::size_t kMaxPooledMemBufferNodes = 1024;
+inline constexpr std::size_t kMaxPooledNodeBytes = 256 * 1024;
 inline constexpr std::size_t kIoUringBufRingEntries = 256;
 inline constexpr std::size_t kIoUringBufRingBufferSize = 16 * 1024;
 #else
@@ -89,6 +91,8 @@ inline constexpr std::size_t kWriteHighWaterMarkBytes = 32 * 1024;
 inline constexpr std::size_t kOutBufShrinkBytes = 2 * 1024;
 inline constexpr std::size_t kMaxPooledConnContexts = 32;
 inline constexpr std::size_t kNodeQueueRetainSlots = 8;
+inline constexpr std::size_t kMaxPooledMemBufferNodes = 32;
+inline constexpr std::size_t kMaxPooledNodeBytes = 16 * 1024;
 inline constexpr std::size_t kIoUringBufRingEntries = 32;
 inline constexpr std::size_t kIoUringBufRingBufferSize = 4 * 1024;
 #endif

@@ -65,8 +65,8 @@ static inline bool isEAGAIN()
 }
 namespace
 {
-constexpr size_t kMaxPooledMemBufferNodes = 64;
-constexpr size_t kMaxPooledNodeBytes = 64 * 1024;
+constexpr size_t kMaxPooledMemBufferNodes = config::kMaxPooledMemBufferNodes;
+constexpr size_t kMaxPooledNodeBytes = config::kMaxPooledNodeBytes;
 #ifndef _WIN32
 #ifdef IOV_MAX
 // Cap the gather width so the on-stack iovec/IoSlice arrays in the write
